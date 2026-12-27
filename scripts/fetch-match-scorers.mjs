@@ -14,14 +14,15 @@
    Output: data/match-scorers.json
      { lastUpdated, source, matches: { "<i>": { h:[{n,m,pen?,og?}], a:[...] } } }
    ===================================================================== */
-import { writeFileSync, readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
 import { readMatches } from './codes.mjs';
+import { getJSON, readData, writeData } from './lib.mjs';
 
 const args = process.argv.slice(2);
 const MOCK = (i=>i>=0?args[i+1]:null)(args.indexOf('--mock'));
 const UA = { 'user-agent': 'wc2026-schedule/1.0 (personal project)' };
 
+const PAUSE_MS = Number(process.env.WC_PAUSE_MS ?? 1500);
 const PAGES = [
   ...['A','B','C','D','E','F','G','H','I','J','K','L'].map(g=>`2026_FIFA_World_Cup_Group_${g}`),
   '2026_FIFA_World_Cup_knockout_stage',
@@ -90,9 +91,8 @@ function parseGoals(block){
 async function pageWikitext(page){
   if(MOCK) return readFileSync(MOCK,'utf8');
   const url=`https://en.wikipedia.org/w/api.php?action=parse&page=${page}&prop=wikitext&format=json&formatversion=2`;
-  const r=await fetch(url,{headers:UA});
-  if(!r.ok){ console.error('Wikipedia HTTP',r.status,page); return null; }
-  return (await r.json()).parse?.wikitext || null;
+  try{ return (await getJSON(url,{headers:UA})).parse?.wikitext || null; }
+  catch(e){ console.error(`  ! ${page}:`, String(e)); return null; }   // writeData keeps this page's previous scorers
 }
 
 // ---- build lookup of where each team pair plays ----
@@ -101,15 +101,13 @@ const groupPair = new Map();   // "AAA-BBB" -> group match
 M.filter(m=>m.stage==='GROUP').forEach(m=> groupPair.set([m.home,m.away].sort().join('-'), m));
 // knockout pairs are only known once results.json resolves the slot teams
 const koPair = new Map();
-try{
-  const res = JSON.parse(readFileSync(fileURLToPath(new URL('../data/results.json',import.meta.url)),'utf8')).matches||{};
-  M.filter(m=>m.stage!=='GROUP').forEach(m=>{ const a=res[m.i]||{}; if(a.h && a.a) koPair.set([a.h,a.a].sort().join('-'), {m, h:a.h, a:a.a}); });
-}catch(e){ /* no results yet */ }
+const res = readData('results')?.matches||{};
+M.filter(m=>m.stage!=='GROUP').forEach(m=>{ const a=res[m.i]||{}; if(a.h && a.a) koPair.set([a.h,a.a].sort().join('-'), {m, h:a.h, a:a.a}); });
 
 const pages = MOCK ? [PAGES[4]] : PAGES;
 const out = {}; let boxes=0, mapped=0; const unmapped=[];
 for(let pi=0; pi<pages.length; pi++){
-  if(pi && !MOCK) await new Promise(r=>setTimeout(r, 1500));   // be gentle on the Wikipedia API (avoid 429)
+  if(pi && !MOCK) await new Promise(r=>setTimeout(r, PAUSE_MS));   // be gentle on the Wikipedia API (avoid 429)
   const wt = await pageWikitext(pages[pi]);
   if(!wt) continue;
   for(const box of footballBoxes(wt)){
@@ -121,7 +119,7 @@ for(let pi=0; pi<pages.length; pi++){
     const key=[c1,c2].sort().join('-');
     const gm=groupPair.get(key), ko=koPair.get(key);
     const tgt = gm || (ko && ko.m);
-    if(!tgt){ unmapped.push(`${c1} v ${c2} (${page})`); continue; }
+    if(!tgt){ unmapped.push(`${c1} v ${c2} (${pages[pi]})`); continue; }
     const ourHome = gm ? gm.home : ko.h;                         // orient box team1/team2 to OUR home/away
     out[tgt.i] = ourHome===c1 ? { h:g1, a:g2 } : { h:g2, a:g1 };
     mapped++;
@@ -130,6 +128,6 @@ for(let pi=0; pi<pages.length; pi++){
 
 const payload = { lastUpdated: new Date().toISOString().slice(0,10), source: 'Wikipedia , 2026 FIFA World Cup match reports', matches: out };
 if(args.includes('--dry-run')) console.log(JSON.stringify(payload,null,1));
-else writeFileSync(fileURLToPath(new URL('../data/match-scorers.json',import.meta.url)), JSON.stringify(payload,null,1));
+else writeData('match-scorers', payload);
 console.log(`✓ ${args.includes('--dry-run')?'(dry-run) ':''}match-scorers , ${mapped} of ${boxes} football boxes mapped, ${Object.keys(out).length} matches`);
 if(unmapped.length) console.log('  unmapped:', unmapped.slice(0,10), unmapped.length>10?`(+${unmapped.length-10})`:'');

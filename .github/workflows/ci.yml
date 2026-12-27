@@ -1,0 +1,48 @@
+name: CI
+
+# Guardrails for changes made by people. What each check protects against: docs/guardrails.md
+# (The data cron's own commits skip CI; update-data.yml validates those before committing.)
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: { node-version: '24', cache: npm }
+      - run: npm ci
+      # each check reports even when an earlier one failed
+      - run: npm run lint
+      - run: npm run typecheck
+        if: ${{ !cancelled() }}
+      - run: npm run check:data
+        if: ${{ !cancelled() }}
+      - run: npm test
+        if: ${{ !cancelled() }}
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: { node-version: '24', cache: npm }
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run e2e
+      - uses: actions/upload-artifact@v6
+        if: ${{ failure() }}
+        with: { name: playwright, path: test-results/, retention-days: 7 }

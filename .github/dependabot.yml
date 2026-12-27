@@ -1,0 +1,11 @@
+# Action runtimes get retired (Node 20 did in June 2026); this raises the bump before it breaks the cron.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: monthly }
+    groups:
+      dev: { patterns: ['*'] }

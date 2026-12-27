@@ -69,6 +69,15 @@ node scripts/fetch-squads.mjs                          # no key needed
 
 Mapping is by team pair for group games and by kickoff instant for knockouts; the fetcher logs anything it can't map. `data/results.json` is keyed by match index (the `data-mi` on each fixture).
 
+## Changing the app
+
+```bash
+npm ci && npx playwright install chromium   # once
+npm run check                               # types, lint, data, tests: what CI runs
+```
+
+The app still ships as is, with no build step; npm is only for these checks. [docs/guardrails.md](docs/guardrails.md) says what each one protects against.
+
 ## Structure
 
 ```
@@ -79,11 +88,16 @@ world-cup-2026/
     results.json              # live scores + resolved knockout teams (overlaid onto MATCHES)
   scripts/
     codes.mjs                 # shared team-code map + MATCHES reader
+    lib.mjs                   # retrying fetch + data writes that never drop matches (every fetcher uses it)
+    check-data.mjs            # is data/ fit to publish? run by CI and by the data bot
+    push-data.sh              # the bot's commit + push, safe against concurrent pushes
     fetch-squads.mjs          # Wikipedia → data/squads.json (no key)
     fetch-results.mjs         # API-Football → data/results.json
     fetch-availability.mjs    # API-Football → injury/suspension status in squads.json
   .github/workflows/
-    update-data.yml           # cron: run the fetchers + commit (Pages redeploys)
+    update-data.yml           # cron: run the fetchers, validate, commit (Pages redeploys)
+    ci.yml                    # guardrails for every pull request and push to main
+  types/ test/ tools/         # the guardrails themselves
   README.md
 ```
 

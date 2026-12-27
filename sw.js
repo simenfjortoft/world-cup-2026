@@ -6,7 +6,7 @@
    Bump CACHE_NAME on every meaningful release , the old cache is cleared on
    activate and waiting clients are claimed so the new SW takes over immediately.
 */
-const CACHE_NAME = 'wc2026-v2';   // bumped to force a clean cache (clears any stale results.json from the v1 cache)
+const CACHE_NAME = 'wc2026-v3';   // v3: drops the one-entry-per-poll copies v2 piled up
 const APP_SHELL = [
   './',
   './index.html',
@@ -39,15 +39,16 @@ self.addEventListener('fetch', e => {
   const isFlag = url.pathname.includes('/flags/');
 
   if (isData || isHTML) {
-    // network-first: live scores beat the cached copy when online
+    // network-first: live scores beat the cached copy when online. Keyed without the query:
+    // the app adds ?t=<now>, so a per-URL key would never be found again when offline.
+    const key = url.origin + url.pathname;
     e.respondWith((async () => {
       try {
         const fresh = await fetch(req);
-        const cache = await caches.open(CACHE_NAME);
-        cache.put(req, fresh.clone());
+        if (fresh.ok) await (await caches.open(CACHE_NAME)).put(key, fresh.clone());   // an error page must not replace good data
         return fresh;
       } catch (_) {
-        const cached = await caches.match(req);
+        const cached = await caches.match(key);
         if (cached) return cached;
         if (isHTML) return caches.match('./index.html');   // fallback to the shell
         return new Response('', { status: 503 });
