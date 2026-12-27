@@ -12,9 +12,9 @@
    Each run clears previous statuses first, so recovered players go back to
    available. Status values: 'suspended' | 'injured' | 'doubtful'.
    ===================================================================== */
-import { writeFileSync, readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
 import { teamCode, normName } from './codes.mjs';
+import { getJSON, readData, writeData } from './lib.mjs';
 
 const args = process.argv.slice(2);
 const opt = k => { const i = args.indexOf(k); return i >= 0 ? (args[i+1] ?? true) : undefined; };
@@ -40,9 +40,7 @@ async function getInjuries(){
     return null;
   }
   const url = `https://v3.football.api-sports.io/injuries?league=${LEAGUE}&season=${SEASON}`;
-  const res = await fetch(url, { headers: { 'x-apisports-key': process.env.APISPORTS_KEY } });
-  if(!res.ok){ console.error('API-Football HTTP', res.status); process.exit(1); }
-  const j = await res.json();
+  const j = await getJSON(url, { headers: { 'x-apisports-key': process.env.APISPORTS_KEY } });
   if(j.errors && Object.keys(j.errors).length){ console.error('API-Football error:', j.errors); process.exit(1); }
   return j.response || [];
 }
@@ -50,8 +48,7 @@ async function getInjuries(){
 const rows = await getInjuries();
 if(rows === null) process.exit(0);
 
-const squadsPath = fileURLToPath(new URL('../data/squads.json', import.meta.url));
-const squads = JSON.parse(readFileSync(squadsPath, 'utf8'));
+const squads = readData('squads');
 
 // reset previous statuses so recoveries clear
 for(const t of Object.values(squads.teams || {})) for(const p of t.players) delete p.status;
@@ -86,7 +83,7 @@ if(DRY){
   for(const [code,t] of Object.entries(squads.teams||{})) for(const p of t.players) if(p.status) flagged.push(`${code} ${p.name} , ${p.status}`);
   console.log('flagged players:\n ', flagged.join('\n  ') || '(none)');
 } else {
-  writeFileSync(squadsPath, JSON.stringify(squads, null, 1));
+  writeData('squads', squads);
 }
 console.log(`✓ ${DRY?'(dry-run) ':''}availability , ${matched} of ${rows.length} rows matched to squad players`);
 if(unmatched.length) console.log('  unmatched:', unmatched.slice(0,12), unmatched.length>12?`(+${unmatched.length-12} more)`:'');

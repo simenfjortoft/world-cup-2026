@@ -15,9 +15,9 @@
    Output: data/results.json
      { lastUpdated, source, matches: { "<i>": { h?, a?, hs?, as?, status? } } }
    ===================================================================== */
-import { writeFileSync, readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
 import { teamCode, readMatches, GROUPS } from './codes.mjs';
+import { getJSON, writeData } from './lib.mjs';
 
 const args = process.argv.slice(2);
 const opt = k => { const i = args.indexOf(k); return i >= 0 ? (args[i+1] ?? true) : undefined; };
@@ -34,8 +34,13 @@ const mapStatus = s =>
 /* Current score for a fixture. fullTime is only reliably populated once the
    match is FINISHED , during IN_PLAY/PAUSED the running score lives in
    regularTime (or halfTime before the break), so fall through in that order.
+   After a shootout fullTime ALSO counts the shootout kicks (GER 1-1 PAR, 3-4 on
+   penalties, arrives as 4-5), so take the kicks back out: the match was a draw.
    Returns [home, away] or null when no source has both values (not started). */
 function liveScore(fx){
+  const { fullTime: ft, penalties: p, duration } = fx.score || {};
+  if(duration === 'PENALTY_SHOOTOUT' && ft?.home != null && p?.home != null && ft.home - p.home === ft.away - p.away)
+    return [ft.home - p.home, ft.away - p.away];
   for(const k of ['fullTime', 'regularTime', 'halfTime']){
     const s = fx.score?.[k];
     if(s && s.home != null && s.away != null) return [s.home, s.away];
@@ -57,13 +62,7 @@ async function getMatches(){
     return null;                                     // graceful no-op before the secret is configured
   }
   const url = `https://api.football-data.org/v4/competitions/${COMP}/matches`;
-  const res = await fetch(url, { headers: { 'X-Auth-Token': process.env.FOOTBALL_DATA_TOKEN } });
-  if(!res.ok){
-    const body = await res.text().catch(() => '');
-    console.error('football-data.org HTTP', res.status, body.slice(0,200));
-    process.exit(1);
-  }
-  return (await res.json()).matches || [];
+  return (await getJSON(url, { headers: { 'X-Auth-Token': process.env.FOOTBALL_DATA_TOKEN } })).matches || [];
 }
 
 const fixtures = await getMatches();
@@ -133,20 +132,6 @@ for(const fx of fixtures){
    to a stale value the merge would otherwise re-inject. */
 const decided = fillDecidedSlots(out, M);
 
-/* Monotonic persistence: the free tier FLAPS , the opener went 1-0 LIVE →
-   FINISHED-with-no-score → back to TIMED within an hour. A naive overwrite
-   regresses scores we already had to nothing. Merge instead: an entry the API
-   no longer reports is KEPT from the previous file; fresh data for the same
-   match always replaces it (so corrections and FT upgrades still win). */
-const OUT = fileURLToPath(new URL('../data/results.json', import.meta.url));
-let kept = 0;
-try{
-  const prev = JSON.parse(readFileSync(OUT, 'utf8')).matches || {};
-  for(const [i, e] of Object.entries(prev)){
-    if(!(i in out)){ out[i] = e; kept++; }
-  }
-}catch(e){ /* no previous file , nothing to keep */ }
-
 /* Resolve Round-of-32 slots from COMPLETED group standings. The API only fills
    a knockout slot once it publishes the bracket (laggy , often a day late), but a
    group with all six matches played already has a final 1st/2nd we can place now.
@@ -194,10 +179,12 @@ const payload = {
   matches: out
 };
 
-if(DRY){
-  console.log(JSON.stringify(payload, null, 1));
-} else {
-  writeFileSync(OUT, JSON.stringify(payload, null, 1));
-}
+/* Monotonic persistence: the free tier FLAPS , the opener went 1-0 LIVE →
+   FINISHED-with-no-score → back to TIMED within an hour. writeData keeps what the
+   API stops reporting (whole matches, and with 'fields' a score withheld from an
+   entry that still has its teams); fresh values always win, so corrections land. */
+let kept = 0;
+if(DRY) console.log(JSON.stringify(payload, null, 1));
+else ({ kept } = writeData('results', payload, { merge: 'fields' }));
 console.log(`✓ ${DRY?'(dry-run) ':''}results , ${mapped} of ${fixtures.length} matches mapped, ${Object.keys(out).length} entries${kept?` (${kept} kept)`:''}${decided?`, ${decided} R32 slots from completed groups`:''}`);
 if(unmapped.length) console.log('  unmapped:', unmapped.slice(0,12), unmapped.length>12?`(+${unmapped.length-12} more)`:'');

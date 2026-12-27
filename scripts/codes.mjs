@@ -2,7 +2,6 @@
    codes.mjs , shared helpers for the data-update scripts (results,
    availability). Keeps team-name → 3-letter-code mapping and the MATCHES
    reader in one place so fetch-results / fetch-availability stay small.
-   fetch-squads.mjs predates this and keeps its own copy (left untouched).
    ===================================================================== */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -46,11 +45,10 @@ export const normName = norm;
    Read + eval the array literal so the scripts never duplicate the schedule. */
 export function readMatches(){
   const html = readFileSync(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
-  const m = /const MATCHES\s*=\s*(\[[\s\S]*?\n\]);/.exec(html);
+  const m = /const MATCHES\s*=.*?(\[\n[\s\S]*?\n\])\)*;/.exec(html);
   if(!m) throw new Error('Could not locate the MATCHES array in index.html');
-  // eslint-disable-next-line no-eval , trusted local source file
   const arr = eval(m[1]);                                   // object literals only, no helper calls
-  if(!Array.isArray(arr) || arr.length < 100) throw new Error(`readMatches: parsed ${Array.isArray(arr)?arr.length:typeof arr} matches (expected ~104) , the MATCHES regex likely truncated the array`);
+  if(!Array.isArray(arr) || arr.length !== 104) throw new Error(`readMatches: parsed ${Array.isArray(arr)?arr.length:typeof arr} matches (expected 104) , the MATCHES regex likely truncated the array`);
   return arr.map((match, i) => ({ ...match, i, utc: kickoffUTC(match) }));
 }
 

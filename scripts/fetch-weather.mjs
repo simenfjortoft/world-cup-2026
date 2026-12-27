@@ -20,14 +20,14 @@
      { lastUpdated, source, matches: { "<i>": { c, feels, code, hi, lo, typical? } } }
      c/feels/hi/lo are °C; code is the WMO weather code (mapped to an icon client-side).
    ===================================================================== */
-import { writeFileSync, readFileSync, existsSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { readMatches } from './codes.mjs';
+import { getJSON, readData, writeData } from './lib.mjs';
 
 const args = process.argv.slice(2);
 const DRY = args.includes('--dry-run');
 const FORCE = args.includes('--force');
 const SKIP_FRESH_H = 2;                          // skip if weather.json is younger than this
+const PAUSE_MS = Number(process.env.WC_PAUSE_MS ?? 120);
 const FORECAST_HORIZON_DAYS = 15;               // Open-Meteo forecast reaches ~16 days; stay just inside
 const ARCHIVE_YEARS = [2019, 2020, 2021, 2022, 2023, 2024];
 
@@ -58,7 +58,7 @@ const pad = n => String(n).padStart(2, '0');
 function venueLocal(utcMs, tz){
   const p = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year:'numeric', month:'2-digit',
     day:'2-digit', hour:'2-digit', hour12:false }).formatToParts(new Date(utcMs));
-  const g = t => p.find(x => x.type === t).value;
+  const g = t => p.find(x => x.type === t)?.value;
   let hh = g('hour'); if(hh === '24') hh = '00';
   return { date: `${g('year')}-${g('month')}-${g('day')}`, hour: Number(hh) };
 }
@@ -66,14 +66,6 @@ function venueLocal(utcMs, tz){
 const daysUntil = dateStr => Math.round((Date.parse(dateStr + 'T12:00:00Z') - Date.now()) / 86400000);
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-async function getJSON(url, tries = 3){
-  for(let t = 1; ; t++){
-    const res = await fetch(url);
-    if(res.ok) return res.json();
-    if((res.status === 429 || res.status >= 500) && t < tries){ await sleep(1500 * t); continue; }   // back off on rate-limit / transient
-    throw new Error(`HTTP ${res.status} ${url.slice(0, 80)}`);
-  }
-}
 
 // real forecast at the venue-local kickoff hour
 async function forecast(geo, date, hour){
@@ -116,15 +108,10 @@ async function typical(geo, date){
   return { c: round(avg(mean)), hi: round(avg(max)), lo: round(avg(min)), typical: true };
 }
 
-const OUT = fileURLToPath(new URL('../data/weather.json', import.meta.url));
-
 // freshness skip , don't re-hit the API on every short cron tick
-if(!FORCE && !DRY && existsSync(OUT)){
-  try{
-    const prev = JSON.parse(readFileSync(OUT, 'utf8'));
-    const ageH = (Date.now() - Date.parse(prev.lastUpdated)) / 3600000;
-    if(ageH < SKIP_FRESH_H){ console.log(`• weather.json is ${ageH.toFixed(1)}h old (< ${SKIP_FRESH_H}h) , skipping.`); process.exit(0); }
-  }catch{ /* unreadable , refetch */ }
+if(!FORCE && !DRY){
+  const ageH = (Date.now() - Date.parse(readData('weather')?.lastUpdated)) / 3600000;   // NaN (never fetched) is not < 2
+  if(ageH < SKIP_FRESH_H){ console.log(`• weather.json is ${ageH.toFixed(1)}h old (< ${SKIP_FRESH_H}h) , skipping.`); process.exit(0); }
 }
 
 const M = readMatches();
@@ -144,10 +131,10 @@ for(const m of M){
   try{
     if(ahead >= -2 && ahead <= FORECAST_HORIZON_DAYS){ w = await forecast(geo, date, hour); forecasts++; }
     else { w = await typical(geo, date); typicals++; }
-  }catch(e){ failed++; console.error(`  ! ${m.hostCity} ${date}:`, e.message); }
+  }catch(e){ failed++; console.error(`  ! ${m.hostCity} ${date}:`, String(e)); }   // writeData keeps the match's previous weather
   byVenueDate.set(cacheKey, w);
   if(w) out[m.i] = w;
-  await sleep(120);                                            // be polite , spread requests under the rate limit
+  await sleep(PAUSE_MS);                                            // be polite , spread requests under the rate limit
 }
 
 const payload = {
@@ -157,6 +144,6 @@ const payload = {
 };
 
 if(DRY) console.log(JSON.stringify(payload, null, 1));
-else    writeFileSync(OUT, JSON.stringify(payload, null, 1));
+else    writeData('weather', payload);
 console.log(`✓ ${DRY?'(dry-run) ':''}weather , ${forecasts} forecast + ${typicals} typical venue-dates`
   + `, ${Object.keys(out).length} matches${failed?`, ${failed} failed`:''}${skipped?`, ${skipped} no-venue`:''}`);

@@ -14,9 +14,9 @@
    Output: data/scorers.json
      { lastUpdated, source, scorers: [{ name, code, nat, pos, goals, penalties }] }
    ===================================================================== */
-import { writeFileSync, readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
 import { teamCode } from './codes.mjs';
+import { getJSON, writeData } from './lib.mjs';
 
 const args = process.argv.slice(2);
 const opt = k => { const i = args.indexOf(k); return i >= 0 ? (args[i+1] ?? true) : undefined; };
@@ -40,13 +40,7 @@ async function getScorers(){
     return null;
   }
   const url = `https://api.football-data.org/v4/competitions/${COMP}/scorers?limit=100`;
-  const res = await fetch(url, { headers: { 'X-Auth-Token': process.env.FOOTBALL_DATA_TOKEN } });
-  if(!res.ok){
-    const body = await res.text().catch(() => '');
-    console.error('football-data.org HTTP', res.status, body.slice(0,200));
-    process.exit(1);
-  }
-  return (await res.json()).scorers || [];
+  return (await getJSON(url, { headers: { 'X-Auth-Token': process.env.FOOTBALL_DATA_TOKEN } })).scorers || [];
 }
 
 const raw = await getScorers();
@@ -73,10 +67,7 @@ const payload = {
   scorers
 };
 
-if(DRY){
-  console.log(JSON.stringify(payload, null, 1));
-} else {
-  writeFileSync(fileURLToPath(new URL('../data/scorers.json', import.meta.url)), JSON.stringify(payload, null, 1));
-}
+if(DRY) console.log(JSON.stringify(payload, null, 1));
+else writeData('scorers', payload);
 console.log(`✓ ${DRY?'(dry-run) ':''}scorers , ${scorers.length} of ${raw.length} mapped`);
 if(unmapped.length) console.log('  unmapped teams:', unmapped.slice(0,12), unmapped.length>12?`(+${unmapped.length-12} more)`:'');

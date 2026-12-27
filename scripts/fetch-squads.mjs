@@ -11,29 +11,9 @@
      { lastUpdated, source, teamCount, playerCount,
        teams: { CODE: { group, players: [{ name, position, club, number }] } } }
    ===================================================================== */
-import { writeFileSync, mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { GROUPS, teamCode } from './codes.mjs';
+import { getJSON, writeData } from './lib.mjs';
 
-// Wikipedia heading name -> our 3-letter code (aliases included for naming variants)
-const NAME2CODE = {
-  "Mexico":"MEX","South Africa":"RSA","South Korea":"KOR","Korea Republic":"KOR",
-  "Czech Republic":"CZE","Czechia":"CZE","Canada":"CAN","Bosnia and Herzegovina":"BIH",
-  "Qatar":"QAT","Switzerland":"SUI","Brazil":"BRA","Morocco":"MAR","Haiti":"HAI","Scotland":"SCO",
-  "United States":"USA","Paraguay":"PAR","Australia":"AUS","Turkey":"TUR","Türkiye":"TUR",
-  "Germany":"GER","Curaçao":"CUR","Curacao":"CUR","Ivory Coast":"CIV","Côte d'Ivoire":"CIV","Cote d'Ivoire":"CIV","Ecuador":"ECU",
-  "Netherlands":"NED","Japan":"JPN","Sweden":"SWE","Tunisia":"TUN",
-  "Belgium":"BEL","Egypt":"EGY","Iran":"IRN","IR Iran":"IRN","New Zealand":"NZL",
-  "Spain":"ESP","Cape Verde":"CPV","Cabo Verde":"CPV","Saudi Arabia":"KSA","Uruguay":"URU",
-  "France":"FRA","Senegal":"SEN","Iraq":"IRQ","Norway":"NOR",
-  "Argentina":"ARG","Algeria":"ALG","Austria":"AUT","Jordan":"JOR",
-  "Portugal":"POR","DR Congo":"COD","Democratic Republic of the Congo":"COD","Congo DR":"COD",
-  "Uzbekistan":"UZB","Colombia":"COL","England":"ENG","Croatia":"CRO","Ghana":"GHA","Panama":"PAN"
-};
-const GROUPS = { A:["MEX","RSA","KOR","CZE"],B:["CAN","BIH","QAT","SUI"],C:["BRA","MAR","HAI","SCO"],
-  D:["USA","PAR","AUS","TUR"],E:["GER","CUR","CIV","ECU"],F:["NED","JPN","SWE","TUN"],
-  G:["BEL","EGY","IRN","NZL"],H:["ESP","CPV","KSA","URU"],I:["FRA","SEN","IRQ","NOR"],
-  J:["ARG","ALG","AUT","JOR"],K:["POR","COD","UZB","COL"],L:["ENG","CRO","GHA","PAN"] };
 const groupOf = code => Object.keys(GROUPS).find(g=>GROUPS[g].includes(code)) || null;
 
 // strip wiki markup from a value -> plain text
@@ -65,15 +45,13 @@ function field(body, key){
 }
 
 const API = 'https://en.wikipedia.org/w/api.php?action=parse&page=2026_FIFA_World_Cup_squads&prop=wikitext&format=json&formatversion=2';
-const res = await fetch(API, { headers: { 'user-agent': 'wc2026-schedule/1.0 (personal project)' } });
-if(!res.ok){ console.error('Wikipedia HTTP', res.status); process.exit(1); }
-const wt = (await res.json()).parse.wikitext;
+const wt = (await getJSON(API, { headers: { 'user-agent': 'wc2026-schedule/1.0 (personal project)' } })).parse.wikitext;
 
 const teams = {}, unmapped = []; let playerCount = 0;
 const heads = [...wt.matchAll(/^===\s*([^=].*?)\s*===\s*$/gm)];
 for(let h=0; h<heads.length; h++){
   const name = clean(heads[h][1]);
-  const code = NAME2CODE[name];
+  const code = teamCode(name);
   const section = wt.slice(heads[h].index + heads[h][0].length, h+1<heads.length ? heads[h+1].index : wt.length);
   if(!code){ unmapped.push(name); continue; }
   const players = [];
@@ -103,12 +81,10 @@ const out = {
   playerCount,
   teams
 };
-const outPath = fileURLToPath(new URL('../data/squads.json', import.meta.url));
-mkdirSync(dirname(outPath), { recursive: true });
-writeFileSync(outPath, JSON.stringify(out, null, 1));
+writeData('squads', out);
 
 console.log(`✓ wrote data/squads.json , ${out.teamCount}/48 teams, ${out.playerCount} players, lastUpdated ${out.lastUpdated}`);
-if(unmapped.length) console.log('  unmapped headings (add to NAME2CODE):', unmapped);
+if(unmapped.length) console.log('  unmapped headings (add to ALIASES in codes.mjs):', unmapped);
 if(missing.length) console.log('  MISSING teams:', missing);
 for(const [code,who] of [['FRA','Mbappé'],['FRA','Dembélé'],['ARG','Messi']]){
   const p = (teams[code]?.players||[]).find(x => x.name.includes(who));
