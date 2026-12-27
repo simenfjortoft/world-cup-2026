@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.scripts.json",
+  "compilerOptions": { "lib": ["es2023", "dom", "dom.iterable"], "strictNullChecks": false },
+  "include": ["../test/**/*.mjs"]
+}

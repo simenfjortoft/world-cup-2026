@@ -1,0 +1,7 @@
+{
+  "compilerOptions": {
+    "noEmit": true, "allowJs": true, "checkJs": true, "strict": true, "noImplicitAny": false, "skipLibCheck": true,
+    "target": "es2023", "lib": ["es2023"], "types": ["node"], "module": "nodenext"
+  },
+  "include": ["../scripts/*.mjs", "../tools/*.mjs"]
+}

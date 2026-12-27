@@ -1,0 +1,25 @@
+{
+  "name": "world-cup-2026",
+  "private": true,
+  "description": "Dev-only tooling for the CI guardrails. The site itself has no build step and ships index.html as is.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "lint": "eslint . --max-warnings 0",
+    "typecheck": "node tools/typecheck.mjs",
+    "check:data": "node scripts/check-data.mjs",
+    "test": "node --test \"test/unit/*.test.mjs\"",
+    "e2e": "playwright test",
+    "check": "npm run lint && npm run typecheck && npm run check:data && npm test && npm run e2e"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.63.0",
+    "@types/node": "24.19.5",
+    "eslint": "10.17.0",
+    "globals": "17.15.1",
+    "typescript": "5.9.3"
+  }
+}
