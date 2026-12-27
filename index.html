@@ -1323,12 +1323,14 @@ const FLAG_ISO = {
   FRA:'fr', SEN:'sn', IRQ:'iq', NOR:'no', ARG:'ar', ALG:'dz', AUT:'at', JOR:'jo',
   POR:'pt', COD:'cd', UZB:'uz', COL:'co', ENG:'gb-eng', CRO:'hr', GHA:'gh', PAN:'pa'
 };
+/** @type {(s: unknown) => string} */
 const escHtml = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');   // safe for both element text and attribute values
 Object.keys(TEAMS).forEach(c=>{
   const iso=FLAG_ISO[c];
   if(iso) TEAMS[c][1]=`<img class="flagsvg" src="flags/${iso}.svg" alt="${escHtml(TEAMS[c][0])}" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'flag-fallback',textContent:'${c}'}))">`;
 });
 
+/** @type {Record<GroupId, TeamCode[]>} */
 const GROUPS = {
   A:["MEX","RSA","KOR","CZE"], B:["CAN","BIH","QAT","SUI"], C:["BRA","MAR","HAI","SCO"],
   D:["USA","PAR","AUS","TUR"], E:["GER","CUR","CIV","ECU"], F:["NED","JPN","SWE","TUN"],
@@ -1374,7 +1376,7 @@ const VENUES = {
    { n, stage, group, md, date, kickoffLocal (Norwegian), plus (after midnight),
      home, away, hostCity }   ·  derived at load: ts, venue, kickoffDate
    ===================================================================== */
-const MATCHES = [
+const MATCHES = /** @type {Match[]} */ (/** @satisfies {Fixture[]} */ ([
   // Group stage , matchday 1
   {stage:"GROUP",group:"A",md:1,date:"2026-06-11",kickoffLocal:"21:00",home:"MEX",away:"RSA",hostCity:"Mexico City"},
   {stage:"GROUP",group:"A",md:1,date:"2026-06-11",kickoffLocal:"04:00",plus:true,home:"KOR",away:"CZE",hostCity:"Guadalajara"},
@@ -1487,47 +1489,73 @@ const MATCHES = [
   // Third-place play-off & Final
   {stage:"3RD",n:103,date:"2026-07-18",kickoffLocal:"23:00",home:"L101",away:"L102",hostCity:"Miami"},
   {stage:"FINAL",n:104,date:"2026-07-19",kickoffLocal:"21:00",home:"W101",away:"W102",hostCity:"New York/New Jersey"}
-];
+]));
 
 /* =====================================================================
    HELPERS
    ===================================================================== */
+/** @type {(s: string, el?: ParentNode) => any} */
 const $ = (s,el=document)=>el.querySelector(s);
 const REDUCE = matchMedia('(prefers-reduced-motion: reduce)');   // honor in JS-driven animations (map fly-to, modal exit)
 const WD=["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
 const MO=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+/** @type {Record<string, string>} */
 const SCOL = Object.fromEntries(Object.keys(STAGES).map(s=>[s, getComputedStyle(document.documentElement).getPropertyValue('--st-'+s).trim()]));
+/** @type {(s: Stage) => string} */
 const stageColor = s => SCOL[s] || '';
 
+/* The only door to localStorage: a full, blocked or corrupted store must never take the
+   app down, so reads return the fallback unless the value has the fallback's shape.
+   ESLint bans direct localStorage use everywhere else. */
+/* eslint-disable no-restricted-globals */
+const store = {
+  /** @param {string} k @returns {string | null} */
+  get(k){ try{ return localStorage.getItem(k); }catch{ return null; } },
+  /** @template T @param {string} k @param {T} fallback @returns {T} */
+  json(k, fallback){
+    try{ const v=JSON.parse(store.get(k)||'null'); return v!=null && typeof v===typeof fallback && Array.isArray(v)===Array.isArray(fallback) ? v : fallback; }
+    catch{ return fallback; }
+  },
+  /** @param {string} k @param {unknown} v */
+  set(k, v){ try{ localStorage.setItem(k, typeof v==='string' ? v : JSON.stringify(v)); }catch{ /* storage full or blocked: the setting just doesn't stick */ } }
+};
+/* eslint-enable no-restricted-globals */
+
 // real kickoff Date in CEST (UTC+2). Adds a day when match runs past midnight.
+/** @param {string} dateStr @param {string} time @param {boolean | undefined} plus */
 function kickoff(dateStr, time, plus){
   const [y,mo,da]=dateStr.split('-').map(Number);
   const [hh,mm]=time.split(':').map(Number);
   return new Date(Date.UTC(y, mo-1, da+(plus?1:0), hh-2, mm));
 }
-const isTeam = c => Object.prototype.hasOwnProperty.call(TEAMS,c);
+/** @type {(c: string | null | undefined) => c is TeamCode} */
+const isTeam = c => Object.prototype.hasOwnProperty.call(TEAMS,String(c));
 
 // derive per-match: absolute kickoff Date (reuses the CEST time core), sortable ts, resolved venue
-MATCHES.forEach((m,i) => { m.i = i; m.kickoffDate = kickoff(m.date, m.kickoffLocal, m.plus); m.ts = m.kickoffDate.getTime(); m.venue = VENUES[m.hostCity] || null; m.baseHome = m.home; m.baseAway = m.away; });
+MATCHES.forEach((/** @type {MutableMatch} */ m,i) => { m.i = i; m.kickoffDate = kickoff(m.date, m.kickoffLocal, m.plus); m.ts = m.kickoffDate.getTime(); m.venue = VENUES[m.hostCity] || null; m.baseHome = m.home; m.baseAway = m.away; });
 const ALL = MATCHES;                                   // single source; every view derives from this
 const MATCH_DATES = [...new Set(MATCHES.map(m=>m.date))].sort();   // sorted unique match days (for the date picker)
 // today as local YYYY-MM-DD; and the first scheduled match day on/after `from` (undefined past the last match)
 const todayDateStr = () => new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Oslo'}).format(new Date());   // Norwegian calendar day (matches the schedule's CEST dates), not the viewer's local timezone
+/** @type {(from: string) => string | undefined} */
 const nextMatchDate = from => MATCH_DATES.find(d=>d>=from);
-const STAGE_COUNT = ALL.reduce((acc,m)=>{ acc[m.stage]=(acc[m.stage]||0)+1; return acc; },{});
-const OPENER_TS = Math.min(...ALL.map(m=>m.ts));
+const STAGE_COUNT = ALL.reduce((acc,m)=>{ acc[m.stage]=(acc[m.stage]||0)+1; return acc; }, /** @type {Record<Stage, number>} */ ({}));
 
 // stadium name mode , common names by default; both stored on the venue
+/** @type {(v: Venue) => string} */
 const venueName = v => v.commonName;   // common stadium names (Azteca, SoFi…); FIFA names still shown in the match detail
 // venue-local kickoff , format the SAME absolute instant in the stadium timezone (no new time logic)
+/** @type {(m: Match) => string} */
 const fmtVenueTime = m => m.venue ? new Intl.DateTimeFormat('en-GB',{timeZone:m.venue.timezone,hour:'2-digit',minute:'2-digit',hour12:false}).format(m.kickoffDate) : '';
 
 // validate host cities against confirmed anchor fixtures; flag (never invent) anything unmapped
 (function validateVenues(){
+  /** @type {[string, string, (m: Match) => boolean][]} */
   const anchors=[["MEX-RSA opener","Mexico City",m=>m.home==="MEX"&&m.away==="RSA"],
     ["Canada opener","Toronto",m=>m.home==="CAN"&&m.away==="BIH"],
     ["Third place","Miami",m=>m.n===103],["Final","New York/New Jersey",m=>m.n===104],
     ["Semi-final 1","Dallas",m=>m.n===101],["Semi-final 2","Atlanta",m=>m.n===102]];
+  /** @type {string[]} */
   const warn=[];
   anchors.forEach(([name,city,find])=>{ const m=MATCHES.find(find); if(!m||m.hostCity!==city) warn.push(`anchor FAILED: ${name} should be ${city}`); });
   MATCHES.forEach(m=>{ if(!m.venue) warn.push(`venue TBC: ${m.home}-${m.away} ${m.date}`); });
@@ -1536,6 +1564,7 @@ const fmtVenueTime = m => m.venue ? new Intl.DateTimeFormat('en-GB',{timeZone:m.
 })();
 
 // turn a knockout slot code into readable text
+/** @param {string} code */
 function slotLabel(code){
   let mm;
   if((mm=/^W(\d+)$/.exec(code)))   return {ph:"W", top:"Winner",   bot:"Match "+mm[1]};
@@ -1547,6 +1576,7 @@ function slotLabel(code){
 }
 
 // build one "side" of a match card
+/** @param {string} code @param {boolean} away */
 function sideHTML(code, away){
   const cls = "side "+(away?"away ":"")+(isTeam(code)?"team":"slot");
   if(isTeam(code)){
@@ -1561,6 +1591,7 @@ function sideHTML(code, away){
 }
 
 // venue + dual-zone kickoff line (FIFA name by default, host city, Norwegian + venue-local time)
+/** @param {Match} m */
 function venueLineHTML(m){
   const tv=tvBadge(m);
   if(!m.venue) return `<div class="mc-venue tbc"><span class="vn">⚠ venue TBC</span><span class="mc-vx">${tv}${wxChip(m)}</span></div>`;
@@ -1571,6 +1602,7 @@ function venueLineHTML(m){
    Group stage is fully assigned, keyed by the sorted team pair. Knockout channels
    are only set where NRK has confirmed them (both semis, bronze final, final);
    R32/R16/QF are not yet allocated, so they show no badge. Source: NRK VM TV-guide. */
+/** @type {Record<string, string>} */
 const TV_GROUP={
   "ALG-ARG":"NRK","ALG-AUT":"NRK","ALG-JOR":"TV 2","ARG-AUT":"TV 2","ARG-JOR":"NRK","AUS-PAR":"NRK",
   "AUS-TUR":"TV 2","AUS-USA":"NRK","AUT-JOR":"NRK","BEL-EGY":"NRK","BEL-IRN":"TV 2","BEL-NZL":"TV 2",
@@ -1585,19 +1617,23 @@ const TV_GROUP={
   "KSA-URU":"NRK","MAR-SCO":"NRK","MEX-RSA":"TV 2","NED-SWE":"NRK","NED-TUN":"TV 2","NOR-SEN":"NRK",
   "PAR-TUR":"NRK","PAR-USA":"TV 2","POR-UZB":"TV 2","QAT-SUI":"NRK","SWE-TUN":"TV 2","TUR-USA":"NRK"
 };
+/** @type {Record<number, string>} */
 const TV_KO={101:"TV 2",102:"TV 2",103:"NRK",104:"NRK"};   // by match number n: semis, bronze final, final
 // resolve a match to its Norwegian channel (null when not yet assigned)
+/** @param {Match} m */
 function tvOf(m){
   if(m.tv) return m.tv;                                     // explicit per-match override wins, if ever set
   if(m.stage==="GROUP" && isTeam(m.home) && isTeam(m.away)) return TV_GROUP[[m.home,m.away].sort().join("-")]||null;
-  return TV_KO[m.n]||null;
+  return (m.n && TV_KO[m.n])||null;
 }
+/** @param {Match} m */
 function tvBadge(m){
   const ch=tvOf(m);
   if(!ch) return '';
   const k = ch==='NRK' ? 'nrk' : ch.startsWith('TV 2') ? 'tv2' : 'gen';
   return `<span class="tv-badge tv-${k}" title="On Norwegian TV: ${ch}"><svg class="tv-ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5" width="19" height="12.5" rx="2.2"/><path d="M8.5 21h7"/><path d="M12 17.5v3.5"/></svg>${ch}</span>`;
 }
+/** @param {Match} m */
 function matchCardHTML(m){
   const col=stageColor(m.stage);
   const isFinal = m.stage==="FINAL";
@@ -1631,22 +1667,27 @@ function matchCardHTML(m){
    digest live next time. Renders only when there's something new.
 */
 const DIGEST_KEY='wc2026.lastSeen';
+/** @returns {DigestSnapshot} */
 function digestSnapshot(){
   const finished=MATCHES.filter(m=>m.homeScore!=null).map(m=>m.i).sort((a,b)=>a-b);
-  const leaders={}, ranked=computeStandings();                        // rankGroup takes the rows array, not the group letter
+  /** @type {DigestSnapshot['leaders']} */
+  const leaders={};
+  const ranked=computeStandings();                        // rankGroup takes the rows array, not the group letter
   Object.keys(GROUPS).forEach(g=>{ const r=ranked[g]||[]; leaders[g]=[r[0]?.code, r[1]?.code].filter(Boolean).join(','); });
   return { ts:Date.now(), finished, leaders };
 }
+/** @returns {Digest | null} */
 function digestSinceLast(){
-  let last; try{ last=JSON.parse(localStorage.getItem(DIGEST_KEY)||'null'); }catch(e){ last=null; }
-  if(!last) return null;                                            // first visit , nothing to diff
+  const last=store.json(DIGEST_KEY, /** @type {Partial<DigestSnapshot>} */ ({}));
+  if(!last.ts) return null;                                            // first visit , nothing to diff
   const cur=digestSnapshot();
-  const prevFinished=new Set(last.finished||[]);
+  const prevFinished=new Set(Array.isArray(last.finished)?last.finished:[]);
   const newlyFinished=cur.finished.filter(i=>!prevFinished.has(i)).map(i=>MATCHES[i]);
-  const standingsShifted=Object.keys(GROUPS).filter(g=> (last.leaders||{})[g] && cur.leaders[g] !== last.leaders[g]);
+  const standingsShifted=Object.keys(GROUPS).filter(g=> last.leaders?.[g] && cur.leaders[g] !== last.leaders[g]);
   if(!newlyFinished.length && !standingsShifted.length) return null;
   return { newlyFinished, standingsShifted, lastTs:last.ts };
 }
+/** @param {number} ts */
 function fmtRel(ts){
   const d=Math.round((Date.now()-ts)/60000);                       // minutes ago
   if(d<2) return 'just now';
@@ -1654,6 +1695,7 @@ function fmtRel(ts){
   const h=Math.round(d/60); if(h<24) return `${h}h ago`;
   const days=Math.round(h/24); return days===1 ? 'yesterday' : `${days} days ago`;
 }
+/** @param {Digest} diff */
 function digestHTML(diff){
   const m=diff.newlyFinished.map(x=>{
     const home=isTeam(x.home)?`<span class="dg-fl">${TEAMS[x.home][1]}</span>${x.home}`:slotText(x.home);
@@ -1669,18 +1711,19 @@ function digestHTML(diff){
   </section>`;
 }
 function dismissDigest(){
-  try{ localStorage.setItem(DIGEST_KEY, JSON.stringify(digestSnapshot())); }catch(e){}
+  store.set(DIGEST_KEY, digestSnapshot());
   const el=document.querySelector('.dg-card'); if(el) el.remove();
 }
 function ensureDigestBaseline(){                                    // first visit: stamp a baseline so the next visit can diff
-  if(!localStorage.getItem(DIGEST_KEY)){ try{ localStorage.setItem(DIGEST_KEY, JSON.stringify(digestSnapshot())); }catch(e){} }
+  if(!store.get(DIGEST_KEY)) store.set(DIGEST_KEY, digestSnapshot());
 }
 
 function renderSchedule(){
   const todayStr=todayDateStr();
+  /** @type {Record<string, Match[]>} */
   const byDate={}; MATCHES.forEach(m=>{ (byDate[m.date]=byDate[m.date]||[]).push(m); });
   const dates=Object.keys(byDate).sort();
-  let html="", prevStage=null;
+  let html="", prevStage=/** @type {Stage | null} */ (null);
   const diff=digestSinceLast(); if(diff) html += digestHTML(diff);
   dates.forEach((d,i)=>{
     const day=byDate[d].slice().sort((a,b)=>a.ts-b.ts);
@@ -1725,9 +1768,11 @@ function renderSchedule(){
    play (data unavailable , step skipped + noted), then alphabetical (a
    deterministic stand-in for FIFA's drawing of lots).
    ===================================================================== */
+/** @param {TeamCode} code @returns {Row} */
 function blankRow(code){ return {code, name:TEAMS[code][0], P:0,W:0,D:0,L:0,GF:0,GA:0,GD:0,Pts:0}; }
 // tournament-wide goals + clean sheets for one team, across group AND knockout
 // matches it has played (a match counts once teams + score are resolved).
+/** @param {TeamCode} code */
 function teamGoalStats(code){
   const s = { P:0, W:0, D:0, L:0, GF:0, GA:0, GD:0, cleanSheets:0 };
   MATCHES.forEach(m=>{
@@ -1743,12 +1788,14 @@ function teamGoalStats(code){
   s.GD = s.GF - s.GA;
   return s;
 }
+/** @returns {PlayedGroupMatch[]} */
 function playedGroupMatches(){
-  return MATCHES.filter(m=> m.stage==='GROUP' && isTeam(m.home) && isTeam(m.away) && m.homeScore!=null && m.awayScore!=null);
+  return MATCHES.filter(/** @returns {m is PlayedGroupMatch} */ m=> m.stage==='GROUP' && isTeam(m.home) && isTeam(m.away) && m.homeScore!=null && m.awayScore!=null);
 }
+/** @returns {Standings} */
 function computeStandings(){
-  const table={};
-  Object.keys(GROUPS).forEach(g=>{ table[g]={}; GROUPS[g].forEach(c=> table[g][c]=blankRow(c)); });
+  const table=/** @type {Record<GroupId, Record<TeamCode, Row>>} */ ({});
+  Object.keys(GROUPS).forEach(g=>{ table[g]=/** @type {Record<TeamCode, Row>} */ ({}); GROUPS[g].forEach(c=> table[g][c]=blankRow(c)); });
   playedGroupMatches().forEach(m=>{
     const h=table[m.group][m.home], a=table[m.group][m.away]; if(!h||!a) return;
     const hs=m.homeScore, as=m.awayScore;
@@ -1757,7 +1804,7 @@ function computeStandings(){
     else if(hs<as){ a.W++; h.L++; a.Pts+=3; }
     else { h.D++; a.D++; h.Pts++; a.Pts++; }
   });
-  const ranked={};
+  const ranked=/** @type {Standings} */ ({});
   Object.keys(GROUPS).forEach(g=>{
     Object.values(table[g]).forEach(r=> r.GD=r.GF-r.GA);
     ranked[g]=rankGroup(Object.values(table[g]));
@@ -1765,8 +1812,9 @@ function computeStandings(){
   return ranked;
 }
 // head-to-head mini-table over only the given team codes (played group matches)
+/** @param {TeamCode[]} codes */
 function h2hStats(codes){
-  const set=new Set(codes), s={}; codes.forEach(c=> s[c]={Pts:0,GD:0,GF:0});
+  const set=new Set(codes), s=/** @type {Record<TeamCode, { Pts: number, GD: number, GF: number }>} */ ({}); codes.forEach(c=> s[c]={Pts:0,GD:0,GF:0});
   playedGroupMatches().forEach(m=>{
     if(!set.has(m.home)||!set.has(m.away)) return;
     const hs=m.homeScore, as=m.awayScore;
@@ -1775,11 +1823,14 @@ function h2hStats(codes){
   });
   return s;
 }
+/** @param {Row[]} rows @returns {Row[]} */
 function rankGroup(rows){
   // final fallback = official group draw order (meaningful pre-tournament), not alphabetical
   const g = rows.length ? Object.keys(GROUPS).find(k=>GROUPS[k].includes(rows[0].code)) : null;
+  /** @type {(c: TeamCode) => number} */
   const drawIdx = c => g ? GROUPS[g].indexOf(c) : 0;
   const sorted=rows.slice().sort((a,b)=> b.Pts-a.Pts || b.GD-a.GD || b.GF-a.GF || drawIdx(a.code)-drawIdx(b.code));
+  /** @type {Row[]} */
   const out=[]; let i=0;
   while(i<sorted.length){
     let j=i+1;                                                       // a cluster still tied on overall pts/GD/GF
@@ -1795,14 +1846,18 @@ function rankGroup(rows){
   return out;
 }
 // the 12 group third-place teams, ranked; top 8 advance to the Round of 32
+/** @param {Standings} [ranked] */
 function thirdPlaceRanking(ranked){
   ranked = ranked || computeStandings();
+  /** @type {ThirdRow[]} */
   const thirds=Object.keys(GROUPS).map(g=> ({...ranked[g][2], group:g}));
+  /** @type {(r: ThirdRow) => number} */
   const seed = r => GROUPS[r.group].indexOf(r.code);                  // FIFA's final steps (fair play, drawing of lots) need data we lack; fall back to the official draw seeding, consistent with rankGroup
   thirds.sort((a,b)=> b.Pts-a.Pts || b.GD-a.GD || b.GF-a.GF || seed(a)-seed(b));
   thirds.forEach((r,idx)=> r.advancing = idx<8);
   return thirds;
 }
+/** @param {GroupId} g @param {Standings} ranked */
 function standingsTableHTML(g, ranked){
   const anyPlayed = ranked[g].some(r=>r.P>0);   // no qualifying highlights until the group has results
   const tr=ranked[g].map((r,idx)=>{
@@ -1820,6 +1875,7 @@ function standingsTableHTML(g, ranked){
     <th class="gst-gf" title="Goals for">GF</th><th class="gst-ga" title="Goals against">GA</th>
     <th title="Goal difference">GD</th><th class="gst-pts" title="Points">Pts</th></tr></thead><tbody>${tr}</tbody></table>`;
 }
+/** @param {Standings} ranked */
 function thirdPlaceHTML(ranked){
   const thirds=thirdPlaceRanking(ranked), anyPlayed=playedGroupMatches().length>0;
   const tr=thirds.map((r,idx)=>`<tr class="gst-row tp-row ${r.advancing?'tp-in':'tp-out'}" data-team="${r.code}">
@@ -1840,19 +1896,20 @@ function thirdPlaceHTML(ranked){
    RENDER , GROUPS (standings table per card + derived third-place table)
    ===================================================================== */
 function renderGroups(){
+  /** @type {(c: TeamCode) => string} */
   const gTeam = c => `<span class="fl">${TEAMS[c][1]}</span><span class="tn" data-team="${c}">${c}</span>`;
   const ranked = computeStandings();
   let html = '<div class="groups-grid">';
   Object.keys(GROUPS).forEach((g,gi)=>{
-    const gms = MATCHES.filter(m=>m.stage==="GROUP"&&m.group===g).sort((a,b)=>a.ts-b.ts);
+    const gms = MATCHES.filter(/** @returns {m is GroupMatch & (Played | Unplayed)} */ m=>m.stage==="GROUP"&&m.group===g).sort((a,b)=>a.ts-b.ts);
     if(!gms.length) return;                                            // skip a group with no fixtures (data desync) instead of crashing the view
     const playedN = gms.filter(m=>m.homeScore!=null).length;
-    const [fy,fmo,fda] = gms[0].date.split('-').map(Number);
+    const [_fy,fmo,fda] = gms[0].date.split('-').map(Number);
     const sub = playedN===0 ? `Not started · ${fda} ${MO[fmo-1]}`     // live group status replaces the static count
               : playedN===gms.length ? 'Complete'
               : `${playedN} / ${gms.length} played`;
     const matches = gms.map(m=>{
-        const [y,mo,da]=m.date.split('-').map(Number);
+        const [_y,mo,da]=m.date.split('-').map(Number);
         return `<div class="gmatch" data-teams="${m.home} ${m.away}" data-mi="${m.i}">
           <div class="gm-teams">${gTeam(m.home)}<span class="x">v</span>${gTeam(m.away)}</div>
           <div class="gm-when"><span class="md">MD${m.md}</span><span class="gm-date">${da} ${MO[mo-1]}</span><span>${m.homeScore!=null?`<b class="gm-res">${m.homeScore}-${m.awayScore}</b>`:`${m.kickoffLocal}${m.plus?'<sup>+1</sup>':''}`}</span><span class="gm-city">${m.venue?m.venue.city:'TBC'}</span></div>
@@ -1875,9 +1932,12 @@ function renderGroups(){
    ===================================================================== */
 const GCOL = {A:"#FF6B6B",B:"#FFA94D",C:"#FFD43B",D:"#A9E34B",E:"#51CF66",F:"#20C997",
               G:"#22B8CF",H:"#4DABF7",I:"#748FFC",J:"#9775FA",K:"#DA77F2",L:"#F783AC"};
+/** @type {(m: Match) => string} */
 const matchColor = m => m.stage==="GROUP" ? GCOL[m.group] : stageColor(m.stage);
+/** @param {string} code */
 function slotText(code){ const L=slotLabel(code); return `${L.top} ${L.bot}`; }
 const CAL_DOW=["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
+/** @param {Match} m @param {boolean} [extra] */
 function calEntryHTML(m, extra){
   const c=matchColor(m), local=fmtVenueTime(m);
   const bothTeams = isTeam(m.home) && isTeam(m.away);   // a half-resolved knockout (one side decided, other still a slot) shows the slot label, not a crash
@@ -1893,6 +1953,7 @@ function calEntryHTML(m, extra){
     <span class="ce-teams">${teams}${m.homeScore!=null?`<span class="ce-res">${m.homeScore}-${m.awayScore}</span>`:''}</span>${wxChip(m)}</div>`;
 }
 const CAL_MAX=3;   // entries shown per day cell on the desktop grid; the rest fold into "+N more"
+/** @param {number} year @param {number} month @param {string} label @param {Record<string, Match[]>} byDate @param {string} todayStr @param {string} nextDate */
 function monthGridHTML(year, month, label, byDate, todayStr, nextDate){
   const startDow=(new Date(Date.UTC(year,month,1)).getUTCDay()+6)%7;
   const days=new Date(Date.UTC(year,month+1,0)).getUTCDate();
@@ -1921,6 +1982,7 @@ function monthGridHTML(year, month, label, byDate, todayStr, nextDate){
     <div class="cal-grid">${CAL_DOW.map(w=>`<div class="cal-dow">${w}</div>`).join("")}${cells}</div></section>`;
 }
 function renderCalendar(){
+  /** @type {Record<string, Match[]>} */
   const byDate={}; MATCHES.forEach(m=>{ (byDate[m.date]=byDate[m.date]||[]).push(m); });
   const todayStr=todayDateStr();
   const nextDate=nextMatchDate(todayStr)||'';   // next upcoming match day (for the "Next" marker)
@@ -1935,9 +1997,13 @@ function renderCalendar(){
    and resolved teams/scores arrive through applyOverlays() like everywhere.
    ===================================================================== */
 function bracketTree(){
+  // walk the pristine W{n} slots: m.home/m.away become team codes once results resolve them, which would cut the tree off at the Final
+  /** @type {Record<number, Match>} */
   const byN={}; MATCHES.forEach(m=>{ if(m.stage!=='GROUP') byN[m.n]=m; });
+  /** @type {(code: string) => Match | null} */
   const feeder=code=>{ const mm=/^W(\d+)$/.exec(code); return mm?byN[+mm[1]]:null; };   // a knockout slot fed by the winner of match N
-  const build=m=>!m?null:({m, home:build(feeder(m.home)), away:build(feeder(m.away))});
+  /** @type {(m: Match | null) => BracketNode | null} */
+  const build=m=>!m?null:({m, home:build(feeder(m.baseHome)), away:build(feeder(m.baseAway))});
   return { root: build(byN[104]), third: byN[103]||null };
 }
 
@@ -1947,27 +2013,32 @@ function bracketTree(){
    always override picks, so once a match is played the bracket reverts to truth.
    Scored as 1·R32, 2·R16, 4·QF, 8·SF, 16·Final = 80 pts total possible.
 */
+/** @type {{ mode: boolean, picks: Record<string, string> }} */
 const PREDICT={mode:false,picks:{}};
 const PREDICT_KEY='wc2026.predictions';
+/** @type {Partial<Record<Stage, number>>} */
 const PREDICT_WEIGHT={R32:1,R16:2,QF:4,SF:8,FINAL:16};   // 16·1+8·2+4·4+2·8+1·16 = 80 pts. The 3rd-place playoff isn't predictable (loser slots never resolve), so it isn't scored.
-try{ PREDICT.picks=JSON.parse(localStorage.getItem(PREDICT_KEY)||'{}')||{}; }catch(e){ PREDICT.picks={}; }
+PREDICT.picks=store.json(PREDICT_KEY, {});
 // drop stale/garbage picks (fixture order changed across versions, or a corrupted store): keep only a real knockout match index mapped to a real team code
 PREDICT.picks = Object.fromEntries(Object.entries(PREDICT.picks).filter(([i,c])=> MATCHES[+i] && MATCHES[+i].stage!=='GROUP' && isTeam(c)));
-function savePredictions(){ try{ localStorage.setItem(PREDICT_KEY, JSON.stringify(PREDICT.picks)); }catch(e){} }
+function savePredictions(){ store.set(PREDICT_KEY, PREDICT.picks); }
 // resolve a slot code (W{n} or 1A/3ABCDF/...) to a concrete team code via actual results then predictions
+/** @param {string} slotCode @returns {string} */
 function effectiveCode(slotCode){
   if(isTeam(slotCode)) return slotCode;
   const mm=/^W(\d+)$/.exec(slotCode); if(!mm) return slotCode;
   const feeder=MATCHES.find(x=>x.n===+mm[1]); if(!feeder) return slotCode;
   return bkWinner(feeder) || PREDICT.picks[feeder.i] || slotCode;
 }
+/** @param {number} matchIdx @param {string} winnerCode */
 function setPick(matchIdx,winnerCode){
   if(!isTeam(winnerCode)) return;
   const m=MATCHES[matchIdx]; if(!m || bkWinner(m)) return;                 // can't predict an already-decided match
   if(PREDICT.picks[matchIdx]===winnerCode) delete PREDICT.picks[matchIdx]; // tapping your pick again clears it
   else PREDICT.picks[matchIdx]=winnerCode;
   // clearing/changing this match invalidates predictions for descendants that fed on this winner , prune them
-  const dependants=m=>MATCHES.filter(x=>x.stage!=='GROUP' && (x.home===`W${m.n}` || x.away===`W${m.n}`));
+  /** @type {(m: Match) => Match[]} */
+  const dependants=m=>MATCHES.filter(x=>x.stage!=='GROUP' && (x.baseHome===`W${m.n}` || x.baseAway===`W${m.n}`));
   (function prune(curM){ dependants(curM).forEach(d=>{
     if(PREDICT.picks[d.i] && PREDICT.picks[d.i]!==effectiveCode(d.home) && PREDICT.picks[d.i]!==effectiveCode(d.away)){
       delete PREDICT.picks[d.i]; prune(d);                                  // cascade only if the previously-picked team is no longer in the slot
@@ -1988,11 +2059,14 @@ function predictionScore(){
   return {earned, possible, decided};
 }
 // post-order, home before away → each round bucket ends up ordered top→bottom
+/** @param {BracketNode | null} node */
 function bracketColumns(node){
+  /** @type {Record<'R32' | 'R16' | 'QF' | 'SF', Match[]>} */
   const r={R32:[],R16:[],QF:[],SF:[]};
-  (function rec(n){ if(!n) return; rec(n.home); rec(n.away); if(r[n.m.stage]) r[n.m.stage].push(n.m); })(node);
+  (function rec(/** @type {BracketNode | null} */ n){ if(!n) return; rec(n.home); rec(n.away); if(n.m.stage in r) r[/** @type {keyof typeof r} */ (n.m.stage)].push(n.m); })(node);
   return r;
 }
+/** @type {(m: Match) => string | null} */
 const bkWinner=m=>{
   if(m.homeScore==null||m.awayScore==null) return null;
   if(m.homeScore>m.awayScore) return m.home;
@@ -2000,6 +2074,7 @@ const bkWinner=m=>{
   return m.win==='h'?m.home:(m.win==='a'?m.away:null);   // level after regular/extra time → shootout winner from results.json (.w)
 };
 /* short status header for a bracket node , 'FT' / 'LIVE' / '29 Jun 21:00' / pure '' if the match has no useful meta yet */
+/** @param {Match} m */
 function bkStatusHTML(m){
   // LIVE / HT take priority , an in-play match already has a 0-0 score, so we'd otherwise misread it as FT
   if(m.status==='LIVE') return `<span class="bk-st bk-st-live"><span class="bk-st-dot"></span>LIVE</span>`;
@@ -2011,11 +2086,12 @@ function bkStatusHTML(m){
   }
   return '';
 }
+/** @param {Match} m */
 function bkMatchHTML(m){
   const actualWin=bkWinner(m), pick=PREDICT.picks[m.i];
   const homeCode=effectiveCode(m.home), awayCode=effectiveCode(m.away);
   const isFinal=(m.stage==='FINAL'||m.stage==='3RD');
-  const side=(rawCode,resolvedCode)=>{
+  const side=(/** @type {string} */ rawCode,/** @type {string} */ resolvedCode)=>{
     const t=isTeam(resolvedCode);
     const isW=t && (actualWin===resolvedCode);
     const lost=actualWin && t && actualWin!==resolvedCode;
@@ -2062,7 +2138,7 @@ function playerFocusHTML(){
     <section class="sc-sec"><h3 class="team-h3">Leaderboard<span>by goals</span></h3>${board}</section>`;
 }
 function teamFocusHTML(){
-  const played=MATCHES.filter(m=>m.homeScore!=null);
+  const played=MATCHES.filter(/** @returns {m is PlayedMatch} */ m=>m.homeScore!=null);
   const totalGoals=played.reduce((s,m)=>s+m.homeScore+m.awayScore,0);
   const avgGoals=played.length?totalGoals/played.length:0;
   const cleanSheets=played.filter(m=>m.homeScore===0||m.awayScore===0).length;
@@ -2070,24 +2146,27 @@ function teamFocusHTML(){
   const pulse=`<div class="st-pulse">
     <div class="st-kpi"><span class="st-kpi-n">${played.length}</span><span class="st-kpi-l">of 104 matches</span></div>
     <div class="st-kpi"><span class="st-kpi-n">${totalGoals}</span><span class="st-kpi-l">total goals</span></div>
-    <div class="st-kpi"><span class="st-kpi-n">${played.length?avgGoals.toFixed(2):','}</span><span class="st-kpi-l">goals per match</span></div>
+    <div class="st-kpi"><span class="st-kpi-n">${played.length?avgGoals.toFixed(2):'-'}</span><span class="st-kpi-l">goals per match</span></div>
     <div class="st-kpi"><span class="st-kpi-n">${cleanSheets}</span><span class="st-kpi-l">clean sheets</span></div>
   </div>`;
 
   // By-stage goals breakdown , bars per round
+  /** @type {Record<Stage, [number, number]>} */
   const byStage={GROUP:[0,0],R32:[0,0],R16:[0,0],QF:[0,0],SF:[0,0],"3RD":[0,0],FINAL:[0,0]};
   played.forEach(m=>{ if(byStage[m.stage]){ byStage[m.stage][0]+=m.homeScore+m.awayScore; byStage[m.stage][1]++; } });
   const stageMax=Math.max(1, ...Object.values(byStage).map(v=>v[1]?v[0]/v[1]:0));
-  const stageRows=Object.entries(byStage).map(([s,[g,c]])=>{
+  const stageRows=Object.keys(byStage).map(s=>{ const [g,c]=byStage[s];
     const avg=c?(g/c):0; const w=Math.round((avg/stageMax)*100);
     return `<div class="st-stg"><span class="st-stg-l" style="--c:${stageColor(s)}">${STAGES[s].label}</span>
       <span class="st-stg-bar"><span class="st-stg-fill" style="width:${w}%;background:${stageColor(s)}"></span></span>
-      <span class="st-stg-n">${c?avg.toFixed(2):','}<small>g/m · ${c}</small></span></div>`;
+      <span class="st-stg-n">${c?avg.toFixed(2):'-'}<small>g/m · ${c}</small></span></div>`;
   }).join('');
 
   // Confederation derby , per-pair W-D-L from inter-confederation matches
-  const confs=['UEFA','CONMEBOL','CONCACAF','CAF','AFC','OFC'];
-  const confOf=c=>(teamObj(c)||{}).conf;
+  const confs=Object.keys(CONF_META);
+  /** @type {(c: TeamCode) => keyof typeof CONF_META | undefined} */
+  const confOf=c=>teamObj(c)?.conf;
+  /** @type {Record<string, { w: number, d: number, l: number, gf: number, ga: number }>} */
   const derby={};
   confs.forEach(a=>confs.forEach(b=>{ if(a!==b) derby[a+'|'+b]={w:0,d:0,l:0,gf:0,ga:0}; }));
   played.forEach(m=>{
@@ -2112,19 +2191,21 @@ function teamFocusHTML(){
     : `<p class="sq-note">Inter-confederation results appear once the knockout rounds start.</p>`;
 
   // Top performers , highest-scoring match + biggest win + most goals scored team
+  /** @type {Record<string, number>} */
   const teamGF={}; played.forEach(m=>{ teamGF[m.home]=(teamGF[m.home]||0)+m.homeScore; teamGF[m.away]=(teamGF[m.away]||0)+m.awayScore; });
-  const topScoringTeam=Object.entries(teamGF).filter(([c])=>isTeam(c)).sort((a,b)=>b[1]-a[1])[0];
+  const topCode=Object.keys(teamGF).filter(isTeam).sort((a,b)=>teamGF[b]-teamGF[a])[0];
   const sortedByGoals=[...played].sort((a,b)=>(b.homeScore+b.awayScore)-(a.homeScore+a.awayScore));
   const sortedByMargin=[...played].sort((a,b)=>Math.abs(b.homeScore-b.awayScore)-Math.abs(a.homeScore-a.awayScore));
   const highest=sortedByGoals[0], biggest=sortedByMargin[0];
-  const scoreLine=m=>`<a class="tlink" data-mi="${m.i}">${TEAMS[m.home][0]} <b>${m.homeScore}-${m.awayScore}</b> ${TEAMS[m.away][0]}</a>`;
+  const sideName=(/** @type {string} */ c)=>isTeam(c)?TEAMS[c][0]:slotText(c);   // a scored knockout can still have an undecided side
+  const scoreLine=(/** @type {PlayedMatch} */ m)=>`<a class="tlink" data-mi="${m.i}">${sideName(m.home)} <b>${m.homeScore}-${m.awayScore}</b> ${sideName(m.away)}</a>`;
   const performers=`<div class="st-perf">
     <div class="st-perf-card"><span class="st-perf-l">Most goals (team)</span>
-      <span class="st-perf-v">${topScoringTeam?`<a class="tlink" data-team="${topScoringTeam[0]}"><span class="fl">${TEAMS[topScoringTeam[0]][1]}</span>${TEAMS[topScoringTeam[0]][0]}</a> · <b>${topScoringTeam[1]}</b>`:','}</span></div>
+      <span class="st-perf-v">${topCode?`<a class="tlink" data-team="${topCode}"><span class="fl">${TEAMS[topCode][1]}</span>${TEAMS[topCode][0]}</a> · <b>${teamGF[topCode]}</b>`:'-'}</span></div>
     <div class="st-perf-card"><span class="st-perf-l">Highest-scoring match</span>
-      <span class="st-perf-v">${highest?scoreLine(highest):','}</span></div>
+      <span class="st-perf-v">${highest?scoreLine(highest):'-'}</span></div>
     <div class="st-perf-card"><span class="st-perf-l">Biggest win (margin)</span>
-      <span class="st-perf-v">${biggest && Math.abs(biggest.homeScore-biggest.awayScore)>0?scoreLine(biggest):','}</span></div>
+      <span class="st-perf-v">${biggest && Math.abs(biggest.homeScore-biggest.awayScore)>0?scoreLine(biggest):'-'}</span></div>
   </div>`;
 
   // Team scoring & defense table (derived in-browser, all teams that have played)
@@ -2151,19 +2232,23 @@ function teamFocusHTML(){
    visit ends (page hidden / unload) , otherwise the second render inside a session
    would erase the ▲ indicators by writing the current totals as the new baseline. */
 const SCORERS_SNAP_KEY='wc2026.scorersSnap';
+/** @param {Scorer[]} list @returns {Record<string, number>} */
 function scorerDeltas(list){
-  let prev={}; try{ prev=JSON.parse(localStorage.getItem(SCORERS_SNAP_KEY)||'{}')||{}; }catch(e){}
+  const prev=store.json(SCORERS_SNAP_KEY, /** @type {Record<string, number>} */ ({}));
+  /** @type {Record<string, number>} */
   const deltas={};
   list.forEach(p=>{ const d=p.goals-(prev[p.name+'|'+p.code]||0); if(d>0) deltas[p.name+'|'+p.code]=d; });
   return deltas;
 }
 function scorersSnapshotPersist(){
   const list=(window.SCORERS&&window.SCORERS.scorers)||[]; if(!list.length) return;
+  /** @type {Record<string, number>} */
   const cur={}; list.forEach(p=>{ cur[p.name+'|'+p.code]=p.goals; });
-  try{ localStorage.setItem(SCORERS_SNAP_KEY, JSON.stringify(cur)); }catch(e){}
+  store.set(SCORERS_SNAP_KEY, cur);
 }
 document.addEventListener('visibilitychange', ()=>{ if(document.hidden) scorersSnapshotPersist(); });
 window.addEventListener('pagehide', scorersSnapshotPersist);   // pagehide is more reliable than beforeunload on mobile Safari
+/** @param {Scorer[]} list */
 function scorerRaceHTML(list){
   if(!list.length) return `<section class="sc-sec sc-race-empty"><div class="sc-empty-art">⚽</div>
     <h3 class="team-h3">Golden Boot race<span>starts 11 Jun</span></h3>
@@ -2201,13 +2286,12 @@ function scorerRaceHTML(list){
 }
 
 function statsFocus(){
-  let f=null; try{ f=localStorage.getItem('wc2026.statsFocus'); }catch(e){}
-  return (f==='teams') ? 'teams' : 'players';                    // default players (the Golden Boot race is the highest-engagement element)
+  return store.get('wc2026.statsFocus')==='teams' ? 'teams' : 'players';                    // default players (the Golden Boot race is the highest-engagement element)
 }
 function renderStats(){
   const view=$("#view-stats"); if(!view) return;
   const focus=statsFocus();
-  const data=window.SCORERS, list=(data&&data.scorers)||[];
+  const data=window.SCORERS;
   const playedCount=MATCHES.filter(m=>m.homeScore!=null).length;
   const meta = focus==='players' && data?.lastUpdated ? `· scorers updated ${data.lastUpdated}` : (playedCount?'· live':'· pre-tournament');
   const subnav=`<div class="st-tabs" role="tablist" aria-label="Stats focus">
@@ -2220,6 +2304,7 @@ function renderStats(){
     ${subnav}
     ${body}`;
 }
+/** @type {(ms: Match[]) => string} */
 const bkCol=ms=>`<div class="bk-col">${ms.map(bkMatchHTML).join('')}</div>`;
 function bkToolbarHTML(){
   const {earned,possible,decided}=predictionScore();
@@ -2246,6 +2331,7 @@ function renderBracket(){
   const center=`<div class="bk-center"><div class="bk-trophy">🏆</div>${bkMatchHTML(final)}${third3}</div>`;
   const desktop=`<div class="bk-scaler"><div class="bk-full"><svg class="bk-lines" aria-hidden="true"></svg><div class="bk-half">${left}</div>${center}<div class="bk-half">${right}</div></div></div>`;
   const RND=['R32','R16','QF','SF','FINAL'];
+  /** @type {(r: string) => Match[]} */
   const byRound=r=>MATCHES.filter(m=>m.stage===r).sort((a,b)=>a.ts-b.ts);
   if(!RND.includes(bkRound)) bkRound='R32';
   const tabs=RND.map(r=>`<button class="bk-rtab${r===bkRound?' on':''}" data-r="${r}">${r==='FINAL'?'Final':r}</button>`).join('');
@@ -2258,10 +2344,11 @@ function bkConnectors(){
   const full=$(".bk-full"); if(!full) return;
   const svg=full.querySelector('.bk-lines'); if(!svg) return;
   const base=full.getBoundingClientRect();                                   // measured pre-scale → unscaled bracket coords (robust to offsetParent nesting)
-  const box=el=>{ const r=el.getBoundingClientRect(); return {l:r.left-base.left, t:r.top-base.top, w:r.width, h:r.height}; };
-  const nodes={}; full.querySelectorAll('.bk-m').forEach(el=>{ if(el.dataset.mi!=null) nodes[el.dataset.mi]=el; });
-  const open=[], settled=[];
-  (function walk(n){ if(!n) return; const p=nodes[n.m.i], pWin=bkWinner(n.m);
+  const box=(/** @type {HTMLElement} */ el)=>{ const r=el.getBoundingClientRect(); return {l:r.left-base.left, t:r.top-base.top, w:r.width, h:r.height}; };
+  /** @type {Record<string, HTMLElement>} */
+  const nodes={}; full.querySelectorAll('.bk-m').forEach((/** @type {HTMLElement} */ el)=>{ if(el.dataset.mi!=null) nodes[el.dataset.mi]=el; });
+  const open=/** @type {string[]} */ ([]), settled=/** @type {string[]} */ ([]);
+  (function walk(n){ if(!n) return; const p=nodes[n.m.i];
     [n.home,n.away].forEach(ch=>{ if(!ch) return; const c=nodes[ch.m.i];
       if(p&&c){ const P=box(p), C=box(c), cl=C.l<P.l;
         const cx=C.l+(cl?C.w:0), cy=C.t+C.h/2, px=cl?P.l:P.l+P.w, py=P.t+P.h/2, mx=(cx+px)/2;
@@ -2291,14 +2378,16 @@ window.addEventListener('resize', ()=>{ if(!$("#view-bracket")?.hidden) bkFit();
 /* =====================================================================
    TEAM SUB-PAGE (hash route #team/CODE; fixtures from MATCHES, 26-man squad)
    ===================================================================== */
+/** @param {string} code */
 function teamLink(code){
   return isTeam(code)
     ? `<a class="tlink" data-team="${code}"><span class="fl">${TEAMS[code][1]}</span>${TEAMS[code][0]}</a>`
     : slotText(code);
 }
+/** @param {TeamCode} code */
 function renderTeam(code){
   const [name,flag]=TEAMS[code];
-  const group=Object.keys(GROUPS).find(g=>GROUPS[g].includes(code));
+  const group=groupOfTeam(code);
   const mates=GROUPS[group].filter(c=>c!==code);
   const fixtures=MATCHES.filter(m=>m.home===code||m.away===code).sort((a,b)=>a.ts-b.ts);
   const fx=fixtures.map(m=>{
@@ -2309,7 +2398,7 @@ function renderTeam(code){
     // result block from THIS team's perspective , finished matches lead with W/D/L + score, not the kickoff time
     const played=m.homeScore!=null;
     const us=home?m.homeScore:m.awayScore, them=home?m.awayScore:m.homeScore;
-    const wdl=played ? (us>them?'W':us<them?'L':'D') : null;
+    const wdl=us!=null&&them!=null ? (us>them?'W':us<them?'L':'D') : null;
     const res=played?`<span class="tfx-res tfx-res-${wdl}"><i>${wdl}</i>${m.homeScore}-${m.awayScore}</span>`:'';
     return `<div class="tfx${played?' tfx-played':''}">
       <div class="tfx-date"><b>${da} ${MO[mo-1]}</b><span>${wd}</span></div>
@@ -2359,7 +2448,9 @@ function renderTeam(code){
 /* the team's path through the knockout: matches where the team is placed (via
    results) or picked (via the user's bracket predictions , effectiveCode merges
    both). Before any placement, projects the R32 slot from the live group rank. */
+/** @param {TeamCode} code @param {GroupId} group */
 function teamRoadHTML(code, group){
+  /** @type {(m: Match) => string} */
   const row=m=>{
     const opp = effectiveCode(m.home)===code ? effectiveCode(m.away) : effectiveCode(m.home);
     const placedByResult = m.home===code || m.away===code;                 // real slot resolution (AUTO h/a) vs prediction
@@ -2367,7 +2458,7 @@ function teamRoadHTML(code, group){
     const wd=WD[new Date(Date.UTC(y,mo-1,da)).getUTCDay()].slice(0,3);
     const played=m.homeScore!=null;
     const us=effectiveCode(m.home)===code?m.homeScore:m.awayScore, them=effectiveCode(m.home)===code?m.awayScore:m.homeScore;
-    const wdl=played?(us>them?'W':us<them?'L':'D'):null;
+    const wdl=us!=null&&them!=null?(us>them?'W':us<them?'L':'D'):null;
     const oppLab = isTeam(opp) ? `<a class="tlink" data-team="${opp}"><span class="fl">${TEAMS[opp][1]}</span> ${TEAMS[opp][0]}</a>` : `<span class="bk-slot">${slotText(opp)}</span>`;
     return `<div class="tfx${played?' tfx-played':''}" data-mi="${m.i}">
       <div class="tfx-date"><b>${da} ${MO[mo-1]}</b><span>${wd}</span></div>
@@ -2410,6 +2501,7 @@ function teamRoadHTML(code, group){
   }
   return { html: `<p class="sq-note">${TEAMS[code][0]} is ${pos}th in Group ${group} , currently outside the qualification spots. Win and things change fast.</p>`, sub: 'from the Round of 32' };
 }
+/** @param {TeamCode} code */
 function renderSquad(code){
   const box=$("#team-squad"), meta=$("#squad-meta");
   if(!box) return;
@@ -2417,11 +2509,13 @@ function renderSquad(code){
   if(meta) meta.textContent = window.SQUADS.lastUpdated ? `· updated ${window.SQUADS.lastUpdated}` : '';
   const t=window.SQUADS.teams && window.SQUADS.teams[code];
   if(!t || !t.players || !t.players.length){ box.innerHTML=`<p class="sq-note">No squad on file for ${TEAMS[code][0]} yet.</p>`; return; }
+  /** @type {Record<string, Player['position']>} */
   const pmap={GK:'GK',DF:'DEF',DEF:'DEF',MF:'MID',MID:'MID',FW:'FWD',FWD:'FWD'};
   const label={GK:'Goalkeepers',DEF:'Defenders',MID:'Midfielders',FWD:'Forwards'};
+  /** @type {Record<Player['position'], Player[]>} */
   const byPos={GK:[],DEF:[],MID:[],FWD:[]};
   t.players.forEach(p=>{ byPos[pmap[p.position]||'FWD'].push(p); });
-  box.innerHTML=['GK','DEF','MID','FWD'].map(pos=>{
+  box.innerHTML=Object.keys(byPos).map(pos=>{
     const list=byPos[pos].slice().sort((a,b)=>(a.number||99)-(b.number||99));
     if(!list.length) return '';
     return `<div class="sq-group"><div class="sq-pos">${label[pos]} <span style="color:var(--text-faint);font-weight:700">${list.length}</span></div>${list.map(p=>
@@ -2430,25 +2524,26 @@ function renderSquad(code){
 }
 async function loadSquads(){
   try{
-    const res=await fetch('data/squads.json'); if(!res.ok) throw new Error(res.status);
-    window.SQUADS=await res.json();
-    console.log('[squads] loaded ·', window.SQUADS.lastUpdated, '·', Object.keys(window.SQUADS.teams||{}).length, 'teams');
-    const m=/^#team\/([A-Z]{3})$/.exec(location.hash); if(m && TEAMS[m[1]]) renderSquad(m[1]);
+    const res=await fetch('data/squads.json'); if(!res.ok) throw new Error('HTTP '+res.status);
+    const squads=window.SQUADS=await res.json();
+    console.log('[squads] loaded ·', squads.lastUpdated, '·', Object.keys(squads.teams||{}).length, 'teams');
+    const m=/^#team\/([A-Z]{3})$/.exec(location.hash); if(m && isTeam(m[1])) renderSquad(m[1]);
   }catch(e){ console.log('[squads] data/squads.json not available yet (run scripts/fetch-squads.mjs)'); }
 }
 async function loadScorers(){
   try{
-    const res=await fetch('data/scorers.json?t='+Date.now(), {cache:'no-store'}); if(!res.ok) throw new Error(res.status);
-    window.SCORERS=await res.json();
-    console.log('[scorers] loaded ·', window.SCORERS.lastUpdated, '·', (window.SCORERS.scorers||[]).length, 'scorers');
+    const res=await fetch('data/scorers.json?t='+Date.now(), {cache:'no-store'}); if(!res.ok) throw new Error('HTTP '+res.status);
+    const scorers=window.SCORERS=await res.json();
+    console.log('[scorers] loaded ·', scorers.lastUpdated, '·', (scorers.scorers||[]).length, 'scorers');
     // Guard on the element EXISTING and visible. A missing node makes `null?.hidden`
     // undefined and `!undefined` true, so require the node before rendering.
     const vs=$("#view-stats"); if(vs && !vs.hidden) renderStats();
     const vt=$("#view-team"); const m=/^#team\/([A-Z]{3})$/.exec(location.hash);
-    if(vt && !vt.hidden && m && TEAMS[m[1]]) renderTeam(m[1]);
+    if(vt && !vt.hidden && m && isTeam(m[1])) renderTeam(m[1]);
   }catch(e){ console.log('[scorers] data/scorers.json not available yet (run scripts/fetch-scorers.mjs)'); }
 }
 // per-match goalscorers (name + minute) from data/match-scorers.json (scripts/fetch-match-scorers.mjs · Wikipedia)
+/** @type {Record<string, { h: Goal[], a: Goal[] }>} */
 let MATCH_SCORERS={};
 async function loadMatchScorers(){
   try{
@@ -2464,14 +2559,16 @@ async function loadMatchScorers(){
    heat-stress read that makes the US-summer venues matter. Forecast once a
    match is within ~15 days, refined daily; a seasonal "typical" before that.
    ===================================================================== */
-let WEATHER={}, WEATHER_SIG='';
+let WEATHER=/** @type {Record<string, Weather>} */ ({}), WEATHER_SIG='';
+/** @type {Record<number, [string, string]>} */
 const WMO={0:['☀','Clear'],1:['🌤','Mainly clear'],2:['⛅','Partly cloudy'],3:['☁','Overcast'],
   45:['🌫','Fog'],48:['🌫','Rime fog'],51:['🌦','Light drizzle'],53:['🌦','Drizzle'],55:['🌦','Dense drizzle'],
   56:['🌧','Freezing drizzle'],57:['🌧','Freezing drizzle'],61:['🌧','Light rain'],63:['🌧','Rain'],65:['🌧','Heavy rain'],
   66:['🌧','Freezing rain'],67:['🌧','Freezing rain'],71:['🌨','Light snow'],73:['🌨','Snow'],75:['🌨','Heavy snow'],77:['🌨','Snow grains'],
   80:['🌦','Light showers'],81:['🌧','Showers'],82:['⛈','Violent showers'],85:['🌨','Snow showers'],86:['🌨','Snow showers'],
   95:['⛈','Thunderstorm'],96:['⛈','Storm, hail'],99:['⛈','Storm, hail']};
-const wmo=code=>WMO[code]||['🌡',','];
+/** @type {(code: number) => [string, string]} */
+const wmo=code=>WMO[code]||['🌡','Unknown'];
 async function loadWeather(){
   try{
     const res=await fetch('data/weather.json?t='+Date.now(),{cache:'no-store'}); if(!res.ok) return;
@@ -2483,12 +2580,14 @@ async function loadWeather(){
   }catch(e){ console.log('[weather] data/weather.json not available yet (run scripts/fetch-weather.mjs)'); }
 }
 // compact chip for match cards (schedule + calendar)
+/** @param {Match} m */
 function wxChip(m){
   const w=WEATHER[m.i]; if(!w||w.c==null) return '';
   const icon=w.typical?'🌡':wmo(w.code)[0], lab=w.typical?'Typical for this date':wmo(w.code)[1];
   return `<span class="wx-chip${w.typical?' typ':''}" title="${lab}: ${w.c}°C${w.feels!=null?` (feels ${w.feels}°)`:''}">${icon}<b>${w.typical?'~':''}${w.c}°</b></span>`;
 }
 // full weather block for the match modal
+/** @param {Match} m */
 function wxRowHTML(m){
   const w=WEATHER[m.i]; if(!w||w.c==null) return '';
   const [icon,label]=wmo(w.code);
@@ -2506,15 +2605,16 @@ function wxRowHTML(m){
    from the pristine base (m.baseHome/baseAway) every time. Idempotent.
    Shape: { "<matchIndex>": { hs, as, status, h?, a? } }
    ===================================================================== */
+/** @type {Record<string, ResultEntry>} */
 let AUTO_RESULTS = {};
 
 // recompute every match's resolved teams + score from base + the AUTO overlay
 function applyOverlays(){
-  MATCHES.forEach(m=>{
+  MATCHES.forEach((/** @type {MutableMatch} */ m)=>{
     const a = AUTO_RESULTS[m.i] || {};
     // knockout slot resolution; otherwise fall back to the pristine slot code
-    m.home = (a.h && TEAMS[a.h]) ? a.h : m.baseHome;
-    m.away = (a.a && TEAMS[a.a]) ? a.a : m.baseAway;
+    m.home = isTeam(a.h) ? a.h : m.baseHome;
+    m.away = isTeam(a.a) ? a.a : m.baseAway;
     m.win = a.w || null;                              // knockout shootout winner ('h'/'a') when the match finished level
     if(a.hs!=null && a.as!=null){ m.homeScore=a.hs; m.awayScore=a.as; m.status=a.status||'FT'; }
     else { m.homeScore=null; m.awayScore=null; m.status=undefined; }
@@ -2558,30 +2658,36 @@ document.addEventListener('visibilitychange', ()=>{ if(resultsTimer && !document
 
 // expose the pure standings + overlay helpers for headless verification
 window.WC_STANDINGS = { computeStandings, rankGroup, thirdPlaceRanking, h2hStats, applyOverlays,
-  setAuto: o => { AUTO_RESULTS = o||{}; RESULTS_SIG = JSON.stringify(AUTO_RESULTS); applyOverlays(); rerenderViews(); },
-  auto: () => AUTO_RESULTS, match: i => MATCHES[i] };
+  setAuto: (/** @type {Record<string, ResultEntry>} */ o) => { AUTO_RESULTS = o||{}; RESULTS_SIG = JSON.stringify(AUTO_RESULTS); applyOverlays(); rerenderViews(); },
+  auto: () => AUTO_RESULTS, match: (/** @type {number} */ i) => MATCHES[i] };
 window.WC_STATS = { teamGoalStats };
 /* hash router , the URL fragment is the single source of truth for the active sub-page:
      (empty)/#schedule · #groups · #calendar · #map · #team/CODE
    Each route sets the document title so tabs, history and bookmarks read correctly. */
 const SITE='World Cup 2026';
 const VIEW_LABELS={schedule:'Schedule',groups:'Groups',calendar:'Calendar',map:'Map',stats:'Stats',bracket:'Bracket'};   // scorers merged into stats
+/** @type {TeamCode | null} */
+let shownTeam = null;
 function route(){
   closeMatch();
   const tm=/^#team\/([A-Z]{3})$/.exec(location.hash);
-  if(tm && TEAMS[tm[1]]){                                       // team sub-page
+  const tc=tm?.[1];
+  if(isTeam(tc)){                                       // team sub-page
     if(activeView) viewScroll[activeView] = window.scrollY;     // remember where you were so returning to the view restores it
+    activeView = null;                                          // no view is on screen now: coming back is a real switch, so setActiveView restores the scroll
     VIEW_NAMES.forEach(n=>{ const el=$("#view-"+n); if(el) el.hidden=true; });   // keep .hidden in sync with the route-team display:none, so the attribute matches reality (a11y + any code reading el.hidden)
-    renderTeam(tm[1]); document.body.classList.add('route-team'); $("#view-team").hidden=false;
-    document.title=`${TEAMS[tm[1]][0]} · ${SITE}`;
-    window.scrollTo(0,0); return;
+    renderTeam(tc); document.body.classList.add('route-team'); $("#view-team").hidden=false;
+    document.title=`${TEAMS[tc][0]} · ${SITE}`;
+    if(shownTeam!==tc) window.scrollTo(0,0);                    // a data refresh re-runs route(): only a newly opened team starts at the top
+    shownTeam = tc; return;
   }
+  shownTeam = null;
   document.body.classList.remove('route-team'); $("#view-team").hidden=true;
   let v=location.hash.replace(/^#/,'');                         // a view sub-page (default: schedule)
-  if(v==='scorers'){ try{ localStorage.setItem('wc2026.statsFocus','players'); }catch(e){} v='stats'; }   // legacy #scorers → Stats / Players
-  if(!VIEW_NAMES.includes(v)) v='schedule';
-  setActiveView(v);
-  document.title = v==='schedule' ? `${SITE} · Schedule (Norwegian time)` : `${VIEW_LABELS[v]} · ${SITE}`;
+  if(v==='scorers'){ store.set('wc2026.statsFocus','players'); v='stats'; }   // legacy #scorers → Stats / Players
+  const view=isView(v)?v:'schedule';
+  setActiveView(view);
+  document.title = view==='schedule' ? `${SITE} · Schedule (Norwegian time)` : `${VIEW_LABELS[view]} · ${SITE}`;
 }
 window.addEventListener('hashchange', route);
 if('scrollRestoration' in history) history.scrollRestoration='manual';   // we manage per-view scroll; stop the browser also restoring it on back/forward
@@ -2598,15 +2704,16 @@ function renderLegend(){
 /* =====================================================================
    STATE + INTERACTION
    ===================================================================== */
+/** @type {Set<TeamCode>} */
 const selected = new Set();
-try{ JSON.parse(localStorage.getItem('wc2026.sel')||'[]').forEach(c=>TEAMS[c]&&selected.add(c)); }catch(e){}
-const _foldSet = k => { try{ const a=JSON.parse(localStorage.getItem(k)||'[]'); return Array.isArray(a)?a:[]; }catch(e){ return []; } };   // tolerate a corrupted store instead of aborting boot
-let collapsedStages = new Set(_foldSet('wc2026.folds'));
-let collapsedGroups = new Set(_foldSet('wc2026.gfolds'));
-let openDays = new Set();   // finished days the user re-opened (session-only; finished days collapse by default each render)
+store.json('wc2026.sel', /** @type {string[]} */ ([])).forEach(c=>isTeam(c)&&selected.add(c));
+const collapsedStages = new Set(store.json('wc2026.folds', /** @type {Stage[]} */ ([])));
+const collapsedGroups = new Set(store.json('wc2026.gfolds', /** @type {GroupId[]} */ ([])));
+const openDays = new Set();   // finished days the user re-opened (session-only; finished days collapse by default each render)
 
 // cache node lists once after render (they never change) so filtering doesn't re-query the DOM
-let MC=[], GTEAM=[], GMATCH=[], CAL=[], DAYS=[], BANNER=[];
+/** @type {HTMLElement[]} */
+let MC=[], /** @type {HTMLElement[]} */ GTEAM=[], /** @type {HTMLElement[]} */ GMATCH=[], /** @type {HTMLElement[]} */ CAL=[], /** @type {HTMLElement[]} */ DAYS=[], /** @type {HTMLElement[]} */ BANNER=[];
 function cacheRefs(){
   MC=[...document.querySelectorAll('.mc')];
   GTEAM=[...document.querySelectorAll('.gst-row')];   // standings rows carry data-team (filter highlight + click-to-team)
@@ -2617,7 +2724,7 @@ function cacheRefs(){
 }
 
 function countMatches(){
-  return MATCHES.filter(m=>selected.has(m.home)||selected.has(m.away)).length;
+  return MATCHES.filter(m=>[...selected].some(c=>c===m.home||c===m.away)).length;
 }
 // one status line shared by the team filter AND the round filter (lives in the .orient line)
 function syncFilterStatus(){
@@ -2644,7 +2751,7 @@ function syncPicker(){
   if(lbl) lbl.textContent = n ? (n===1 ? TEAMS[[...selected][0]][0] : `${n} teams`) : 'Filter teams';
   $("#teamfilter")?.classList.toggle('active', n>0);
   if(cnt) cnt.textContent = n ? `${n} selected` : 'No teams selected';
-  $("#tfList")?.querySelectorAll('.tf-opt').forEach(o=> o.setAttribute('aria-selected', selected.has(o.dataset.team)?'true':'false'));
+  $("#tfList")?.querySelectorAll('.tf-opt').forEach((/** @type {HTMLElement} */ o)=> o.setAttribute('aria-selected', selected.has(o.dataset.team)?'true':'false'));
 }
 function applyFilter(){
   const active = selected.size>0;
@@ -2652,7 +2759,7 @@ function applyFilter(){
   // mark the picked teams' matches; the rest are hidden by CSS (empty days drop out too)
   MC.forEach(card=>{
     const teams=(card.dataset.teams||"").split(' ').filter(Boolean);
-    const on = active && teams.some(t=>selected.has(t));
+    const on = active && teams.some(t=>isTeam(t)&&selected.has(t));
     card.classList.toggle('on', on);
     card.querySelectorAll('.side.team').forEach(side=>{
       const sel=selected.has(side.dataset.team);
@@ -2663,21 +2770,23 @@ function applyFilter(){
   GTEAM.forEach(el=>el.classList.toggle('on', active&&selected.has(el.dataset.team)));
   GMATCH.forEach(el=>{
     const teams=(el.dataset.teams||"").split(' ').filter(Boolean);
-    const on=active&&teams.some(t=>selected.has(t));
+    const on=active&&teams.some(t=>isTeam(t)&&selected.has(t));
     el.classList.toggle('on', on);
     el.querySelectorAll('.tn').forEach(tn=>tn.classList.toggle('sel', selected.has(tn.dataset.team)&&on));
   });
   CAL.forEach(el=>{
     const teams=(el.dataset.teams||"").split(' ').filter(Boolean);
-    el.classList.toggle('on', active&&teams.some(t=>selected.has(t)));
+    el.classList.toggle('on', active&&teams.some(t=>isTeam(t)&&selected.has(t)));
   });
   syncFilterStatus();
   syncPicker();
   syncGroupChips();
   if(mapRendered){ applyMapFilter(); if(!$("#view-map").hidden) fitToSelection(); }   // keep the map in sync with the shared selection
-  localStorage.setItem('wc2026.sel', JSON.stringify([...selected]));
+  store.set('wc2026.sel', [...selected]);
 }
+/** @param {TeamCode} c */
 function toggleTeam(c){ selected.has(c)?selected.delete(c):selected.add(c); applyFilter(); }
+/** @param {HTMLElement} btn */
 function setHlBtn(btn){ const on=selected.has(btn.dataset.hlteam); btn.classList.toggle('on',on); btn.textContent = on?'★ In filter':'☆ Show this team'; }
 
 /* group filter (A-L) , each chip toggles all 4 of that group's teams in the shared selection */
@@ -2694,6 +2803,7 @@ function syncGroupChips(){                                            // reflect
     b.setAttribute('aria-pressed', all?'true':'false');
   });
 }
+/** @param {GroupId} g */
 function toggleGroup(g){
   const teams=GROUPS[g], allOn=teams.every(c=>selected.has(c));
   teams.forEach(c=> allOn ? selected.delete(c) : selected.add(c));    // complete the group, or clear it if already whole
@@ -2704,27 +2814,30 @@ function toggleGroup(g){
 function applyStageFold(){
   BANNER.forEach(b=>{ const f=collapsedStages.has(b.dataset.stage); b.classList.toggle('folded', f); b.setAttribute('aria-expanded', f?'false':'true'); });
   DAYS.forEach(d=> d.classList.toggle('stage-folded', collapsedStages.has(d.dataset.stage)));
-  localStorage.setItem('wc2026.folds', JSON.stringify([...collapsedStages]));
+  store.set('wc2026.folds', [...collapsedStages]);
 }
 function applyGroupCollapse(){
   document.querySelectorAll('.gc').forEach(gc=>{
-    const head=gc.querySelector('.gc-head'), g=head?.dataset.gcol, c=collapsedGroups.has(g);
+    const head=gc.querySelector('.gc-head'), g=head?.dataset.gcol, c=!!g&&collapsedGroups.has(g);
     gc.classList.toggle('collapsed', c);
     head?.setAttribute('aria-expanded', c?'false':'true');
   });
-  localStorage.setItem('wc2026.gfolds', JSON.stringify([...collapsedGroups]));
+  store.set('wc2026.gfolds', [...collapsedGroups]);
 }
 
 // round filter , narrows Schedule + Calendar to a single stage
-let roundFilter = localStorage.getItem('wc2026.round') || 'ALL';
+const savedRound = store.get('wc2026.round');
+/** @type {Stage | 'ALL'} */
+let roundFilter = Object.keys(STAGES).find(s=>s===savedRound) || 'ALL';   // an unknown saved value would hide every match
 function applyRound(){
-  const r=roundFilter, hide=el=>el.classList.toggle('rhide', r!=='ALL' && el.dataset.stage!==r);
+  const r=roundFilter, hide=(/** @type {HTMLElement} */ el)=>el.classList.toggle('rhide', r!=='ALL' && el.dataset.stage!==r);
   DAYS.forEach(hide); BANNER.forEach(hide); CAL.forEach(hide);
   document.querySelectorAll('#roundbar .rb').forEach(b=>b.setAttribute('aria-pressed', b.dataset.round===r?'true':'false'));
   syncFilterStatus();   // #3 , keep the shared status + Clear in sync with the round filter
 }
 
 // match detail popover
+/** @param {string} code @param {string} [cls] */
 function mmSide(code, cls=''){
   return isTeam(code)
     ? `<a class="mm-team${cls}" data-team="${code}"><span class="fl">${TEAMS[code][1]}</span><span class="nm2">${TEAMS[code][0]}</span></a>`
@@ -2734,21 +2847,23 @@ function mmSide(code, cls=''){
    from data/match-scorers.json (Wikipedia). The football-data feed has no goal
    events, so when a match isn't in the Wikipedia data yet we show nothing rather
    than a tournament tally that wouldn't match the score. */
+/** @param {Match} m */
 function mmScorersHTML(m){
   if(m.homeScore==null || m.status==='LIVE' || m.status==='HT' || !isTeam(m.home) || !isTeam(m.away)) return '';   // finished matches only , not in-play
   const ms=(window.MATCH_SCORERS||{})[m.i]; if(!ms) return '';   // no per-match scorers for this match (yet)
-  const list=arr=>(arr||[]).map(s=>`<span class="mm-gs">${escHtml(s.n)}${s.m!=null?` <i>${s.m}'${s.pen?' (P)':s.og?' (OG)':''}</i>`:''}</span>`).join('');
+  const list=(/** @type {Goal[]} */ arr)=>(arr||[]).map(s=>`<span class="mm-gs">${escHtml(s.n)}${s.m!=null?` <i>${s.m}'${s.pen?' (P)':s.og?' (OG)':''}</i>`:''}</span>`).join('');
   const h=list(ms.h), a=list(ms.a);
   if(!h && !a) return '';
   return `<div class="mm-scorers">
     <div class="mm-gs-head">Goals</div>
     <div class="mm-gs-row">
-      <div class="mm-gs-side">${h||'<span class="mm-gs-none">,</span>'}</div>
+      <div class="mm-gs-side">${h||'<span class="mm-gs-none">-</span>'}</div>
       <span class="mm-gs-ball" aria-hidden="true">⚽</span>
-      <div class="mm-gs-side mm-gs-away">${a||'<span class="mm-gs-none">,</span>'}</div>
+      <div class="mm-gs-side mm-gs-away">${a||'<span class="mm-gs-none">-</span>'}</div>
     </div>
   </div>`;
 }
+/** @param {number} i */
 function openMatch(i){
   const m=MATCHES[i]; if(!m) return;
   clearTimeout(mmCloseTimer); $("#match-modal").classList.remove('closing');   // cancel any in-flight close (e.g. save→reopen)
@@ -2759,7 +2874,8 @@ function openMatch(i){
   const stageLabel=m.stage==='GROUP'?`Group ${m.group} · Matchday ${m.md}`:`${STAGES[m.stage].label}${m.n?` · Match ${m.n}`:''}`;
   // finished/live: the score IS the story , hero numerals, winner bright / loser dimmed, status pill, scorers strip
   const played=m.homeScore!=null;
-  const win=played ? (m.homeScore>m.awayScore?m.home:(m.awayScore>m.homeScore?m.away:null)) : null;
+  const win=bkWinner(m);
+  /** @type {(c: string) => string} */
   const sideCls=c=>!win?'':(c===win?' mm-won':' mm-lostt');
   const centre=played
     ? `<span class="mm-vs mm-vs-final"><span class="mm-fs-row"><b class="mm-fs${win===m.home?' mm-fs-w':''}">${m.homeScore}</b><i>-</i><b class="mm-fs${win===m.away?' mm-fs-w':''}">${m.awayScore}</b></span>
@@ -2792,32 +2908,33 @@ function closeMatch(){
   mmCloseTimer=setTimeout(()=>{ mm.hidden=true; mm.innerHTML=''; mm.classList.remove('closing'); }, 150);
 }
 // quick fade on content revealed by expanding a stage / group (collapse stays instant; height anim is janky)
+/** @param {HTMLElement[]} nodes */
 function revealFade(nodes){ if(REDUCE.matches) return; nodes.forEach(el=>{ el.style.animation='revealFade .26s var(--ease)'; setTimeout(()=>{ el.style.animation=''; }, 320); }); }
 
 // delegate clicks across the app
 document.addEventListener('click', e=>{
-  if(e.target.closest('.team-back')){ const sv=localStorage.getItem('wc2026.view')||'schedule'; location.hash = sv==='schedule'?'#schedule':'#'+sv; return; }   // back to the view you came from
+  if(e.target.closest('.team-back')){ location.hash='#'+(store.get('wc2026.view')||'schedule'); return; }   // back to the view you came from
   if(e.target.closest('[data-mclose]') || e.target.id==='match-modal'){ closeMatch(); return; }              // close popover
   if(e.target.closest('[data-dg-dismiss]')){ dismissDigest(); return; }                                      // dismiss "since you were here"
   if(e.target.closest('[data-dg-grp]')){ dismissDigest(); location.hash='#groups'; return; }                 // jump to Groups when standings shifted
-  const rt=e.target.closest('.bk-rtab');
-  if(rt){ const r=rt.dataset.r, w=rt.closest('.bk-mobile'); bkRound=r;  // mobile bracket round picker (remembered so re-renders don't snap back to R32)
+  const rt=e.target.closest('.bk-rtab'), w=rt?.closest('.bk-mobile');
+  if(rt&&w){ const r=rt.dataset.r; bkRound=r;  // mobile bracket round picker (remembered so re-renders don't snap back to R32)
     w.querySelectorAll('.bk-rtab').forEach(b=>b.classList.toggle('on',b===rt));
     w.querySelectorAll('.bk-rcol').forEach(c=>c.classList.toggle('on',c.dataset.r===r)); return; }
   const tfo=e.target.closest('.tf-opt');
   if(tfo){ toggleTeam(tfo.dataset.team); return; }                    // filter-picker option = toggle team
   const rb=e.target.closest('[data-round]');
-  if(rb){ roundFilter=rb.dataset.round; localStorage.setItem('wc2026.round',roundFilter); applyRound(); return; } // round filter
+  if(rb){ roundFilter=rb.dataset.round; store.set('wc2026.round',roundFilter); applyRound(); return; } // round filter
   const gbtn=e.target.closest('.gb');
   if(gbtn){ toggleGroup(gbtn.dataset.grp); return; }                  // group filter chip = toggle the group's teams
-  const dh=e.target.closest('.day-done .day-head');
-  if(dh){ const sec=dh.closest('.day'), d=sec.dataset.date, willOpen=!openDays.has(d);   // expand/collapse a finished day
+  const dh=e.target.closest('.day-done .day-head'), sec=dh?.closest('.day');
+  if(dh&&sec){ const d=sec.dataset.date, willOpen=!openDays.has(d);   // expand/collapse a finished day
     willOpen?openDays.add(d):openDays.delete(d); sec.classList.toggle('day-open',willOpen); dh.setAttribute('aria-expanded',willOpen?'true':'false');
     if(willOpen) revealFade([...sec.querySelectorAll('.mc')]); return; }
   const sb=e.target.closest('.stage-banner');
   if(sb){ const s=sb.dataset.stage, wasFolded=collapsedStages.has(s); wasFolded?collapsedStages.delete(s):collapsedStages.add(s); applyStageFold(); if(wasFolded) revealFade([...document.querySelectorAll(`.day[data-stage="${s}"]`)]); return; } // fold/expand a stage
   const gcol=e.target.closest('[data-gcol]');
-  if(gcol){ const g=gcol.dataset.gcol, wasCollapsed=collapsedGroups.has(g); wasCollapsed?collapsedGroups.delete(g):collapsedGroups.add(g); applyGroupCollapse(); if(wasCollapsed){ const gc=gcol.closest('.gc'); revealFade([...gc.querySelectorAll('.gc-standings,.gc-matches')]); } return; } // collapse/expand a group card
+  if(gcol){ const g=gcol.dataset.gcol, wasCollapsed=collapsedGroups.has(g); wasCollapsed?collapsedGroups.delete(g):collapsedGroups.add(g); applyGroupCollapse(); if(wasCollapsed){ revealFade([...gcol.closest('.gc')?.querySelectorAll('.gc-standings,.gc-matches')||[]]); } return; } // collapse/expand a group card
   const zb=e.target.closest('.mzb');
   if(zb){ const z=zb.dataset.z; if(z==='in') zoomAt(mapW/2,mapH/2,1.6); else if(z==='out') zoomAt(mapW/2,mapH/2,1/1.6); else { mapPinned=false; mapPinCode=null; mapPopHide(); homeView(); } return; } // zoom controls
   if(e.target.closest('#mapColorBy')){ mapColorBy = mapColorBy==='conf'?'group':'conf'; recolorMap(); return; } // colour-by toggle
@@ -2832,7 +2949,7 @@ document.addEventListener('click', e=>{
   // bracket predictions toolbar
   if(e.target.closest('[data-pred-toggle]')){ PREDICT.mode=!PREDICT.mode; renderBracket(); return; }
   const stFocus=e.target.closest('[data-st-focus]');
-  if(stFocus){ try{ localStorage.setItem('wc2026.statsFocus', stFocus.dataset.stFocus); }catch(e){} renderStats(); return; }
+  if(stFocus){ store.set('wc2026.statsFocus', stFocus.dataset.stFocus); renderStats(); return; }
   if(e.target.closest('[data-pred-clear]')){ if(confirm('Clear all your bracket predictions?')) clearPredictions(); return; }
   // tap a side in predict mode to pick a winner (must come BEFORE the generic data-team / data-mi handlers below)
   if(PREDICT.mode){
@@ -2860,51 +2977,59 @@ function renderTeamFilter(){
     `</div>`).join('');
 }
 const tfTrigger=$("#tfTrigger");
+/** @param {boolean} open */
 function tfOpen(open){
   document.body.classList.toggle('tf-open', open);
   tfTrigger?.setAttribute('aria-expanded', open?'true':'false');
   if(open) requestAnimationFrame(()=>$("#tfSearch")?.focus());
 }
-tfTrigger?.addEventListener('click', e=>{ e.stopPropagation(); tfOpen(!document.body.classList.contains('tf-open')); });
+tfTrigger?.addEventListener('click', (/** @type {MouseEvent} */ e)=>{ e.stopPropagation(); tfOpen(!document.body.classList.contains('tf-open')); });
 document.addEventListener('click', e=>{ if(document.body.classList.contains('tf-open') && !e.target.closest('#teamfilter')) tfOpen(false); });
 $("#tfClear")?.addEventListener('click', ()=>{ selected.clear(); applyFilter(); });
-$("#tfSearch")?.addEventListener('input', e=>{
+$("#tfSearch")?.addEventListener('input', (/** @type {Event & { target: HTMLInputElement }} */ e)=>{
   const q=e.target.value.trim().toLowerCase(), list=$("#tfList");
-  list.querySelectorAll('.tf-opt').forEach(o=>{ const c=o.dataset.team;
+  list.querySelectorAll('.tf-opt').forEach((/** @type {HTMLElement} */ o)=>{ const c=o.dataset.team;
     o.classList.toggle('hidden', !(!q || TEAMS[c][0].toLowerCase().includes(q) || c.toLowerCase().includes(q))); });
-  list.querySelectorAll('.tf-group').forEach(g=> g.classList.toggle('hidden', ![...g.querySelectorAll('.tf-opt')].some(o=>!o.classList.contains('hidden'))));
+  list.querySelectorAll('.tf-group').forEach((/** @type {HTMLElement} */ g)=> g.classList.toggle('hidden', ![...g.querySelectorAll('.tf-opt')].some(o=>!o.classList.contains('hidden'))));
 });
 
 // view toggle (ARIA tablist: roving tabindex + arrow-key navigation)
 const tabs=[...document.querySelectorAll('.segmented button')];
-const VIEW_NAMES=['schedule','groups','calendar','stats','map','bracket'];   // map kept for deep-link backwards compat; no longer in the tab nav. Scorers merged into Stats (Players sub-tab); #scorers redirects.
+const VIEW_NAMES=/** @type {const} */ (['schedule','groups','calendar','stats','map','bracket']);   // map kept for deep-link backwards compat; no longer in the tab nav. Scorers merged into Stats (Players sub-tab); #scorers redirects.
+/** @type {(v: string | null | undefined) => v is ViewName} */
+const isView = v => /** @type {readonly unknown[]} */ (VIEW_NAMES).includes(v);
+/** @type {Partial<Record<ViewName, number>>} */
 const viewScroll = {};                                          // per-view scroll memory so going back-and-forth keeps your place
+/** @type {ViewName | null} */
 let activeView = null;
+/** @param {ViewName} v */
 function setActiveView(v){                                      // pure activation; routing is driven by the hash
   const prev = activeView;
   if(prev && prev!==v) viewScroll[prev] = window.scrollY;       // stash the outgoing view's scroll before it's hidden
   tabs.forEach(b=>{ const on=b.dataset.view===v; b.setAttribute('aria-selected', on?'true':'false'); b.tabIndex=on?0:-1;
-    if(on && b.parentElement.scrollWidth>b.parentElement.clientWidth) b.scrollIntoView({inline:'center',block:'nearest',behavior:'smooth'}); });   // if the tab row scrolls, keep the active tab in view (mobile)
+    if(on && b.parentElement && b.parentElement.scrollWidth>b.parentElement.clientWidth) b.scrollIntoView({inline:'center',block:'nearest',behavior:'smooth'}); });   // if the tab row scrolls, keep the active tab in view (mobile)
   if(v==='map'){ renderMap(); applyMapFilter(); fitToSelection(); }   // build on first open + honor the current global filter
   if(v==='bracket') requestAnimationFrame(bkFit);                     // measure + scale-to-fit once the view is visible
   if(v==='stats') renderStats();                                      // build tournament stats on open (Players + Teams sub-tabs)
   VIEW_NAMES.forEach(n=>{ const el=$("#view-"+n); if(el) el.hidden = v!==n; });
   if(prev!==v) requestAnimationFrame(()=>requestAnimationFrame(()=>{   // double rAF: reposition ONLY on a real view switch (not data-refresh re-renders), and AFTER the show/hide reflow so scroll math sees the new view's real height
-    if(v in viewScroll){ const max=Math.max(0, document.documentElement.scrollHeight-window.innerHeight); window.scrollTo(0, Math.min(viewScroll[v], max)); }   // restore where you were, clamped to the now-accurate page height
+    const savedY=viewScroll[v];
+    if(savedY!=null){ const max=Math.max(0, document.documentElement.scrollHeight-window.innerHeight); window.scrollTo(0, Math.min(savedY, max)); }   // restore where you were, clamped to the now-accurate page height
     else if(v==='calendar') calScrollToFocus();                  // first open , land on today / next match
     else if(v==='schedule'){ if(prev!=null) schedScrollToFocus(); }   // first switch-in (initial load is handled at boot)
     else window.scrollTo(0,0);                                   // first open of any other view , start at the top, not the previous view's offset
   }));
-  localStorage.setItem('wc2026.view', v);
+  store.set('wc2026.view', v);
   if(!document.body.classList.contains('anim-intro')){             // gentle entrance on user switches (not first paint or re-render)
     const el=$("#view-"+v); if(el){ el.classList.remove('view-in'); void el.offsetWidth; el.classList.add('view-in'); }
   }
   activeView = v;
 }
+/** @param {ViewName} v */
 function goTab(v){ location.hash = v==='schedule' ? '#schedule' : '#'+v; }   // just set the URL; the single hashchange listener drives route() (a redundant direct route() here double-ran and raced scroll positioning)
 tabs.forEach(btn=>btn.addEventListener('click', ()=>goTab(btn.dataset.view)));
-$(".segmented").addEventListener('keydown', e=>{
-  const i=tabs.indexOf(document.activeElement); if(i<0) return;
+$(".segmented").addEventListener('keydown', (/** @type {KeyboardEvent} */ e)=>{
+  const i=tabs.findIndex(t=>t===document.activeElement); if(i<0) return;
   let j=null;
   if(e.key==='ArrowRight'||e.key==='ArrowDown') j=(i+1)%tabs.length;
   else if(e.key==='ArrowLeft'||e.key==='ArrowUp') j=(i-1+tabs.length)%tabs.length;
@@ -2913,6 +3038,7 @@ $(".segmented").addEventListener('keydown', e=>{
 });
 
 /* date picker , scroll the active date-view (Schedule, or Calendar if open) to a match day and flash it */
+/** @param {string} dateStr @param {'schedule' | 'calendar'} [forceView] */
 function jumpToDate(dateStr, forceView){
   if(!dateStr) return;
   const target = nextMatchDate(dateStr) || MATCH_DATES[MATCH_DATES.length-1];   // first match day on/after the pick, else clamp to the last
@@ -2931,7 +3057,7 @@ function jumpToDate(dateStr, forceView){
 }
 const dateJump=$("#dateJump");
 const syncDatePh=()=>dateJump.parentElement.classList.toggle('has-val', !!dateJump.value);   // hide "Jump to date" once a day is picked
-if(dateJump){ dateJump.addEventListener('change', e=>{ jumpToDate(e.target.value); syncDatePh(); }); dateJump.addEventListener('input', syncDatePh); syncDatePh(); }
+if(dateJump){ dateJump.addEventListener('change', (/** @type {Event & { target: HTMLInputElement }} */ e)=>{ jumpToDate(e.target.value); syncDatePh(); }); dateJump.addEventListener('input', syncDatePh); syncDatePh(); }
 // on opening the Calendar, land on today (or the next upcoming match day) instead of the empty start of June
 function calScrollToFocus(){
   const target = nextMatchDate(todayDateStr()) || MATCH_DATES[0];   // today/next match day, else (post-tournament) the start
@@ -2959,6 +3085,7 @@ const CONF_META = {
   AFC:{label:'AFC',color:'#ffa94d'}, OFC:{label:'OFC',color:'#22b8cf'}
 };
 // only the missing fields , lat/lng = capital city. name/flag from TEAMS, group from GROUPS (no duplication).
+/** @type {Record<TeamCode, { conf: keyof typeof CONF_META, lat: number, lng: number }>} */
 const TEAM_GEO = {
   MEX:{conf:'CONCACAF',lat:19.43,lng:-99.13}, RSA:{conf:'CAF',lat:-25.75,lng:28.19}, KOR:{conf:'AFC',lat:37.57,lng:126.98}, CZE:{conf:'UEFA',lat:50.08,lng:14.44},
   CAN:{conf:'CONCACAF',lat:45.42,lng:-75.70}, BIH:{conf:'UEFA',lat:43.85,lng:18.36}, QAT:{conf:'AFC',lat:25.29,lng:51.53}, SUI:{conf:'UEFA',lat:46.95,lng:7.45},
@@ -2973,9 +3100,12 @@ const TEAM_GEO = {
   POR:{conf:'UEFA',lat:38.72,lng:-9.13}, COD:{conf:'CAF',lat:-4.32,lng:15.31}, UZB:{conf:'AFC',lat:41.31,lng:69.24}, COL:{conf:'CONMEBOL',lat:4.71,lng:-74.07},
   ENG:{conf:'UEFA',lat:51.51,lng:-0.13}, CRO:{conf:'UEFA',lat:45.81,lng:15.98}, GHA:{conf:'CAF',lat:5.60,lng:-0.19}, PAN:{conf:'CONCACAF',lat:8.98,lng:-79.52}
 };
-const groupOfTeam = c => Object.keys(GROUPS).find(g=>GROUPS[g].includes(c));
-function teamObj(c){ const g=TEAM_GEO[c]; return g?{code:c,name:TEAMS[c][0],flag:TEAMS[c][1],group:groupOfTeam(c),conf:g.conf,lat:g.lat,lng:g.lng}:null; }
+/** @type {(c: TeamCode) => GroupId} */
+const groupOfTeam = c => /** @type {GroupId} */ (Object.keys(GROUPS).find(g=>GROUPS[g].includes(c)));   // every team is in a group (check:data proves it)
+/** @param {TeamCode} c */
+function teamObj(c){ const g=TEAM_GEO[c]; return {code:c,name:TEAMS[c][0],flag:TEAMS[c][1],group:groupOfTeam(c),conf:g.conf,lat:g.lat,lng:g.lng}; }
 
+/** @type {Set<string>} */
 const mapConfs=new Set();   // map-only Confederation lens; group/team filtering is the shared global selection
 let mapPinned=false, mapRendered=false;
 
@@ -2990,8 +3120,9 @@ const TEAM_COUNTRY = {
   POR:"Portugal",COD:"Dem. Rep. Congo",UZB:"Uzbekistan",COL:"Colombia",ENG:"United Kingdom",CRO:"Croatia",GHA:"Ghana",PAN:"Panama"
 };
 const mapW=960, mapH=500, ZMIN=1, ZMAX=8;
-let mapXY={}, mapFeatBounds={}, mapColorBy='conf';
-let mapT={k:1,x:0,y:0}, mapAnim=0, mapPinCode=null, mapPanning=false;
+let mapXY=/** @type {Partial<Record<TeamCode, { x: number, y: number }>>} */ ({}), mapFeatBounds=/** @type {Partial<Record<TeamCode, any>>} */ ({}), mapColorBy='conf';
+let mapT={k:1,x:0,y:0}, mapAnim=0, mapPinCode=/** @type {TeamCode | null} */ (null), mapPanning=false;
+/** @type {(c: TeamCode) => string} */
 const mapColor = c => mapColorBy==='conf' ? CONF_META[teamObj(c).conf].color : GCOL[teamObj(c).group];
 
 function renderMap(){
@@ -3003,18 +3134,20 @@ function renderMap(){
   const land=topojson.feature(WORLD_TOPO, WORLD_TOPO.objects.countries);
   const proj=d3.geoNaturalEarth1().fitExtent([[8,8],[mapW-8,mapH-8]], land);
   const path=d3.geoPath(proj);
+  /** @type {(s: string) => string} */
   const norm=s=>(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/[^a-z]/g,'');
-  const featByName=new Map(); land.features.forEach(f=>featByName.set(norm(f.properties&&f.properties.name), f));
+  const featByName=new Map(); land.features.forEach((/** @type {any} */ f)=>featByName.set(norm(f.properties&&f.properties.name), f));
+  /** @type {Partial<Record<TeamCode, any>>} */
   const teamFeat={}, featTeams=new Map();   // team->feature ; feature id->teams on it
   Object.keys(TEAM_GEO).forEach(c=>{ const f=featByName.get(norm(TEAM_COUNTRY[c])); if(f){ teamFeat[c]=f; if(!featTeams.has(f.id)) featTeams.set(f.id,[]); featTeams.get(f.id).push(c); } });
   // Natural Earth bundles French Guiana into France; drop polygons west of -20° so only mainland France + Corsica fill (and France zooms to Europe, not South America)
   if(teamFeat.FRA && teamFeat.FRA.geometry.type==='MultiPolygon'){
-    teamFeat.FRA={...teamFeat.FRA, geometry:{...teamFeat.FRA.geometry, coordinates:teamFeat.FRA.geometry.coordinates.filter(poly=>{ const r=poly[0]; let s=0; for(const p of r) s+=p[0]; return s/r.length > -20; })}};
+    teamFeat.FRA={...teamFeat.FRA, geometry:{...teamFeat.FRA.geometry, coordinates:teamFeat.FRA.geometry.coordinates.filter((/** @type {any} */ poly)=>{ const r=poly[0]; let s=0; for(const p of r) s+=p[0]; return s/r.length > -20; })}};
   }
   mapXY={}; mapFeatBounds={};
   Object.keys(TEAM_GEO).forEach(c=>{ const t=teamObj(c), p=proj([t.lng,t.lat]); if(p) mapXY[c]={x:p[0],y:p[1]}; const f=teamFeat[c]; if(f) mapFeatBounds[c]=path.bounds(f); });
   // country paths , qualified nations filled in their colour
-  const paths=land.features.map(f=>{
+  const paths=land.features.map((/** @type {any} */ f)=>{
     const codes=featTeams.get(f.id);
     if(codes && codes.length){
       const t0=teamObj(codes[0]), single=codes.length===1, draw=codes[0]==='FRA'?teamFeat.FRA:f;
@@ -3050,16 +3183,17 @@ function renderMap(){
   bindMapInteractions(); applyMapFilter();
 }
 function recolorMap(){
-  document.querySelectorAll('#view-map .map-fill').forEach(el=> el.style.setProperty('--mk', mapColor(el.dataset.mteams.split(' ')[0])));
+  document.querySelectorAll('#view-map .map-fill').forEach(el=> el.style.setProperty('--mk', mapColor(teamCodes(el.dataset.mteams)[0])));
   document.querySelectorAll('#view-map .map-marker').forEach(el=> el.style.setProperty('--mk', mapColor(el.dataset.mteam)));
   const b=$("#mapColorBy"); if(b) b.innerHTML='Colour: <b>'+(mapColorBy==='conf'?'Confederation':'Group')+'</b>';
 }
 // map honors the GLOBAL team/group selection (Filter teams + Group row), intersected with the map-only Confederation lens
+/** @type {(c: TeamCode) => boolean} */
 const matchTeam = c => { const t=teamObj(c); return (selected.size===0||selected.has(c)) && (mapConfs.size===0||mapConfs.has(t.conf)); };
 function applyMapFilter(){
   const active=selected.size>0 || mapConfs.size>0; let shown=0;
   document.querySelectorAll('#view-map .map-fill').forEach(el=>{
-    const codes=el.dataset.mteams.split(' '), onCodes=codes.filter(matchTeam);
+    const codes=teamCodes(el.dataset.mteams), onCodes=codes.filter(matchTeam);
     el.classList.toggle('dim', onCodes.length===0);
     if(codes.length===1 && onCodes.length===1) shown++;          // unique-country teams
   });
@@ -3069,31 +3203,39 @@ function applyMapFilter(){
   if(note) note.textContent=active?`Showing ${shown} of 48 nations · coloured by ${mapColorBy==='conf'?'confederation':'group'}`:`All 48 qualified nations · scroll to zoom, drag to pan, click a country to focus`;
 }
 // ---------- popup (transform-aware) ----------
+const teamCodes = (/** @type {string} */ s) => s.split(' ').filter(isTeam);
+/** @param {TeamCode} code */
 function mapScreen(code){ const xy=mapXY[code]; return xy?{x:xy.x*mapT.k+mapT.x, y:xy.y*mapT.k+mapT.y}:null; }
+/** @param {TeamCode} code */
 function mapPopFor(code){
   const t=teamObj(code), pop=$("#mapPop"), s=mapScreen(code); if(!t||!pop||!s) return;
   pop.innerHTML=`<span class="map-pop-flag">${t.flag}</span><div class="map-pop-body"><b>${t.name}</b><span class="map-pop-meta">Group ${t.group} · ${CONF_META[t.conf].label}</span><a class="map-pop-link" data-team="${code}">Open team page →</a></div>`;
   pop.style.left=(s.x/mapW*100)+'%'; pop.style.top=(s.y/mapH*100)+'%'; pop.hidden=false;
 }
 function mapPopHide(){ const p=$("#mapPop"); if(p) p.hidden=true; }
-function mapHoverCode(el){ if(!el||!el.closest) return null; const fill=el.closest('.map-fill'); if(fill){ const c=fill.dataset.mteams.split(' '); return c.length===1?c[0]:null; } const mk=el.closest('.map-marker'); return mk?mk.dataset.mteam:null; }
+/** @param {HTMLElement | null} el @returns {TeamCode | null} */
+function mapHoverCode(el){ if(!el||!el.closest) return null; const fill=el.closest('.map-fill'); if(fill){ const c=teamCodes(fill.dataset.mteams); return c.length===1?c[0]:null; } const mk=el.closest('.map-marker'); return mk?mk.dataset.mteam:null; }
 // ---------- zoom / pan / fly-to ----------
+/** @param {MapTransform} t */
 function clampT(t){ const k=Math.max(ZMIN,Math.min(ZMAX,t.k)); return {k, x:Math.max(mapW*(1-k),Math.min(0,t.x)), y:Math.max(mapH*(1-k),Math.min(0,t.y))}; }
 function applyTransform(){
   const g=document.getElementById('mapZoom'); if(g) g.setAttribute('transform',`translate(${mapT.x.toFixed(2)},${mapT.y.toFixed(2)}) scale(${mapT.k.toFixed(4)})`);
   if(mapPinCode){ const pop=$("#mapPop"); if(pop && !pop.hidden){ const s=mapScreen(mapPinCode); if(s){ pop.style.left=(s.x/mapW*100)+'%'; pop.style.top=(s.y/mapH*100)+'%'; } } }
 }
+/** @param {MapTransform} t @param {boolean} [animate] */
 function setT(t, animate){
   const target=clampT(t); cancelAnimationFrame(mapAnim);
   if(!animate || REDUCE.matches){ mapT=target; applyTransform(); return; }   // jump instantly when reduced motion is requested
   const from={...mapT}, t0=performance.now(), dur=560;
-  const step=now=>{ const p=Math.min(1,(now-t0)/dur), e=1-Math.pow(1-p,3);
+  const step=(/** @type {number} */ now)=>{ const p=Math.min(1,(now-t0)/dur), e=1-Math.pow(1-p,3);
     mapT=clampT({k:from.k+(target.k-from.k)*e, x:from.x+(target.x-from.x)*e, y:from.y+(target.y-from.y)*e}); applyTransform();
     if(p<1) mapAnim=requestAnimationFrame(step); };
   mapAnim=requestAnimationFrame(step);
 }
+/** @param {number} px @param {number} py @param {number} factor */
 function zoomAt(px,py,factor){ const k=Math.max(ZMIN,Math.min(ZMAX,mapT.k*factor)); setT({k, x:px-(px-mapT.x)*(k/mapT.k), y:py-(py-mapT.y)*(k/mapT.k)}, true); }
 function homeView(){ setT({k:1,x:0,y:0}, true); }
+/** @param {TeamCode} code */
 function flyToCode(code){
   const b=mapFeatBounds[code];
   if(b){ const [[x0,y0],[x1,y1]]=b, bw=Math.max(x1-x0,1), bh=Math.max(y1-y0,1), cx=(x0+x1)/2, cy=(y0+y1)/2;
@@ -3112,11 +3254,13 @@ function fitToSelection(){   // frame the currently-matching nations (global tea
   setT({k, x:mapW/2-cx*k, y:mapH/2-cy*k}, true);
 }
 function mapUnpin(){ mapPinned=false; mapPinCode=null; mapPopHide(); fitToSelection(); }   // back to the active filter framing, or home when none
+/** @param {TeamCode} c */
 function mapPin(c){ mapPinned=true; mapPinCode=c; flyToCode(c); mapPopFor(c); }
+/** @param {HTMLElement} el */
 function mapClickAt(el){
   if(!el) return;
   const fill=el.closest('.map-fill');
-  if(fill){ const codes=fill.dataset.mteams.split(' ');
+  if(fill){ const codes=teamCodes(fill.dataset.mteams);
     if(codes.length===1){ codes[0]===mapPinCode ? mapUnpin() : mapPin(codes[0]); }   // click the pinned country again = unpin
     else { mapPinned=false; mapPinCode=null; mapPopHide(); flyToCode(codes[0]); }     // UK: zoom in, no single popup
     return; }
@@ -3124,12 +3268,13 @@ function mapClickAt(el){
   if(mk){ const c=mk.dataset.mteam; c===mapPinCode ? mapUnpin() : mapPin(c); return; }
   mapUnpin();   // empty ocean = back to filter/home
 }
+/** @param {HTMLElement} svg @param {number} cx @param {number} cy */
 function svgUnit(svg, cx, cy){ const r=svg.getBoundingClientRect(); return {x:(cx-r.left)/r.width*mapW, y:(cy-r.top)/r.height*mapH, sc:mapW/r.width}; }
 function bindMapInteractions(){
   const svg=document.getElementById('worldSvg'); if(!svg) return;
   svg.style.touchAction='none';
   svg.addEventListener('wheel', e=>{ e.preventDefault(); const u=svgUnit(svg,e.clientX,e.clientY); zoomAt(u.x,u.y, e.deltaY<0?1.3:1/1.3); }, {passive:false});
-  const pts=new Map(); let start=null, downEl=null, moved=false, pinch=null;
+  const pts=new Map(); let start=/** @type {any} */ (null), downEl=/** @type {any} */ (null), moved=false, pinch=/** @type {any} */ (null);
   svg.addEventListener('pointerdown', e=>{ pts.set(e.pointerId,{x:e.clientX,y:e.clientY});
     if(pts.size===1){ start={x:e.clientX,y:e.clientY,tx:mapT.x,ty:mapT.y}; downEl=e.target; moved=false; }
     else if(pts.size===2){ const a=[...pts.values()], u=svgUnit(svg,(a[0].x+a[1].x)/2,(a[0].y+a[1].y)/2); pinch={d:Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y), k:mapT.k, mx:u.x, my:u.y}; }
@@ -3141,21 +3286,23 @@ function bindMapInteractions(){
       if(Math.hypot(e.clientX-start.x,e.clientY-start.y)>4){ moved=true; mapPanning=true; mapPopHide(); }
       setT({k:mapT.k, x:start.tx+(e.clientX-start.x)*u.sc, y:start.ty+(e.clientY-start.y)*u.sc}, false); }
   });
-  const up=e=>{ pts.delete(e.pointerId); if(pts.size<2) pinch=null;
+  const up=(/** @type {PointerEvent} */ e)=>{ pts.delete(e.pointerId); if(pts.size<2) pinch=null;
     if(pts.size===0){ if(!moved) mapClickAt(downEl); start=null; downEl=null; mapPanning=false; } };
   window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
   // hover popup (suppressed while pinned or panning)
-  svg.addEventListener('pointerover', e=>{ if(mapPinned||mapPanning) return; const c=mapHoverCode(e.target); if(c) mapPopFor(c); });
-  svg.addEventListener('pointerout',  e=>{ if(mapPinned) return; if(!mapHoverCode(e.relatedTarget)) mapPopHide(); });
+  svg.addEventListener('pointerover', e=>{ if(mapPinned||mapPanning) return; const c=mapHoverCode(/** @type {HTMLElement} */ (e.target)); if(c) mapPopFor(c); });
+  svg.addEventListener('pointerout',  e=>{ if(mapPinned) return; if(!mapHoverCode(/** @type {HTMLElement} */ (e.relatedTarget))) mapPopHide(); });
 }
 
 /* =====================================================================
    COUNTDOWN
    ===================================================================== */
+/** @type {ReturnType<typeof setInterval> | undefined} */
 let cdTimer;
 const TODAY_WD=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 // the next unplayed match(es). Returns an array so simultaneous kickoffs (the
 // classic FIFA MD3 design where two group matches start at once) all surface.
+/** @param {number} now @returns {Match[]} */
 function nextMatches(now){
   let earliest=null, out=[];
   for(const m of MATCHES){
@@ -3169,8 +3316,9 @@ function nextMatches(now){
 // pretty subtitle line for a match: "🇲🇽 Mexico vs South Africa 🇿🇦" (resolves slots if known)
 // data-team on each <b> routes a team-name click to the team page; the surrounding row gets
 // data-mi so clicking elsewhere on the line opens the match modal.
+/** @param {Match} m */
 function matchSub(m){
-  const side=(c,away)=>{
+  const side=(/** @type {string} */ c,/** @type {boolean} */ away)=>{
     if(!isTeam(c)) return `<span class="bk-slot">${slotText(c)}</span>`;
     const flag=`<span class="cd-fl">${TEAMS[c][1]}</span>`, name=`<b data-team="${c}">${TEAMS[c][0]}</b>`;
     return away?`${name}${flag}`:`${flag}${name}`;            // flag sits on the outside of each team for a symmetric MEX 🇲🇽 vs 🇿🇦 RSA read
@@ -3181,17 +3329,17 @@ function matchSub(m){
 function champion(){
   const final=MATCHES.find(m=>m.stage==='FINAL');
   if(!final || final.homeScore==null) return null;
-  return final.homeScore>final.awayScore ? final.home : (final.awayScore>final.homeScore ? final.away : null);
+  return bkWinner(final);
 }
 function tick(){
   // today chip (always)
-  const now=new Date();
-  $("#today").innerHTML=`<b>Today</b>${TODAY_WD[now.getDay()]} ${now.getDate()} ${MO[now.getMonth()]}`;
+  const now=new Date(todayDateStr());                            // Norwegian calendar day as UTC midnight, hence the UTC getters
+  $("#today").innerHTML=`<b>Today</b>${TODAY_WD[now.getUTCDay()]} ${now.getUTCDate()} ${MO[now.getUTCMonth()]}`;
   const cd=$("#countdown"), label=$(".cd-label",cd), sub=$("#cd-sub");
   const ts=Date.now();
   // phase 3: tournament over , a champion has been crowned
   const champ=champion();
-  if(champ){
+  if(isTeam(champ)){
     cd.classList.add('live');
     $("#cd-d").textContent="🏆"; $("#cd-h").textContent="00"; $("#cd-m").textContent="00"; $("#cd-s").textContent="00";
     label.textContent="Champions";
@@ -3265,7 +3413,7 @@ renderCalendar();
 renderBracket();
 cacheRefs();
 // initial route: an explicit hash (deep link) wins; otherwise restore the last view into the URL
-if(!location.hash){ const saved=localStorage.getItem('wc2026.view'); if(saved && saved!=='schedule' && VIEW_NAMES.includes(saved)) location.hash='#'+saved; }
+if(!location.hash){ const saved=store.get('wc2026.view'); if(saved && saved!=='schedule' && isView(saved)) location.hash='#'+saved; }
 applyFilter();
 applyRound();
 applyStageFold();
